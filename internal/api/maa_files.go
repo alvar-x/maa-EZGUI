@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type maaFileScopeSpec struct {
@@ -183,6 +186,23 @@ func validateMAAFileExtension(spec maaFileScopeSpec, fileName string) error {
 	return nil
 }
 
+func validateMAAJSONContent(raw []byte) error {
+	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		return errors.New("文件内容必须是合法的 UTF-8 JSON")
+	}
+	trimmed := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return errors.New("文件内容不是合法的 JSON 对象")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("JSON 文件包含多余内容")
+	}
+	return nil
+}
+
 func makeMAAUsagePath(spec maaFileScopeSpec, scopeRoot, relPath string) string {
 	if spec.UseRelForTask {
 		return relPath
@@ -345,6 +365,24 @@ func (s *Server) handleUploadMAAFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var src io.Reader = io.LimitReader(file, spec.MaxBytes+1)
+	if strings.EqualFold(filepath.Ext(baseName), ".json") {
+		raw, readErr := io.ReadAll(src)
+		if readErr != nil {
+			writeError(w, http.StatusBadRequest, errors.New("读取上传文件失败"))
+			return
+		}
+		if int64(len(raw)) > spec.MaxBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("文件超过该分区大小上限（最大 %d MB）", spec.MaxBytes>>20))
+			return
+		}
+		if err := validateMAAJSONContent(raw); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		src = bytes.NewReader(raw)
+	}
+
 	dir, err := scopeRoot.OpenRoot(targetDir)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -364,8 +402,7 @@ func (s *Server) handleUploadMAAFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	limited := io.LimitReader(file, spec.MaxBytes+1)
-	written, copyErr := io.Copy(tmp, limited)
+	written, copyErr := io.Copy(tmp, src)
 	closeErr := tmp.Close()
 	if copyErr != nil || closeErr != nil {
 		writeError(w, http.StatusInternalServerError, errors.New("写入上传文件失败"))

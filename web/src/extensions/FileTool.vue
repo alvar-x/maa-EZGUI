@@ -28,6 +28,26 @@ const code = ref(''),
   files = ref<string[]>([]),
   remote = ref('')
 const uploadInputRef = ref<HTMLInputElement | null>(null)
+const dragOverUpload = ref(false)
+
+function handleUploadDrop(e: DragEvent) {
+  dragOverUpload.value = false
+  if (busy.value) return
+  const dropped = e.dataTransfer?.files
+  if (!dropped || dropped.length === 0) return
+  if (dropped.length > 1) {
+    notice.value = ''
+    error.value = '一次仅支持拖入 1 个 .json 文件'
+    return
+  }
+  const file = dropped[0]
+  if (!file.name.toLowerCase().endsWith('.json')) {
+    notice.value = ''
+    error.value = `仅支持上传 .json 文件（已拒绝：${file.name || '未知文件'}）`
+    return
+  }
+  void load('upload', file)
+}
 const work = ref<Work>(),
   formation = ref(false),
   loops = ref(1)
@@ -68,8 +88,10 @@ async function load(source: 'code' | 'raw' | 'local' | 'remote' | 'list' | 'uplo
       return
     } else if (source === 'upload') {
       if (!file) return
+      if (!file.name.toLowerCase().endsWith('.json')) throw Error(`仅支持上传 .json 文件（已拒绝：${file.name || '未知文件'}）`)
       if (file.size > 10 << 20) throw Error('文件超出 10 MiB')
       value = JSON.parse(await file.text())
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('文件内容必须是合法的 JSON 对象')
       if (infra) {
         const next = normalize(value)
         const uploaded = await api.uploadMAAFile(props.scope, '', file)
@@ -176,19 +198,27 @@ function addPlan(copy: boolean) {
           "
       /></label>
       <button :disabled="busy" @click="load('list')">从文件管理选择</button>
-      <button
-        type="button"
-        :disabled="busy"
-        :title="infra ? '上传到设置中的基建自动排班安全目录并自动识别' : '上传到设置中的自动抄作业安全目录并自动识别'"
-        @click="uploadInputRef?.click()"
+      <div
+        role="button"
+        tabindex="0"
+        class="upload-dropzone"
+        :class="{ 'is-over': dragOverUpload, 'is-disabled': busy }"
+        :title="infra ? '点击或拖入 .json 文件上传至基建自动排班安全目录并自动识别' : '点击或拖入 .json 文件上传至自动抄作业安全目录并自动识别'"
+        @click="!busy && uploadInputRef?.click()"
+        @keydown.enter.prevent="!busy && uploadInputRef?.click()"
+        @keydown.space.prevent="!busy && uploadInputRef?.click()"
+        @dragenter.prevent="!busy && (dragOverUpload = true)"
+        @dragover.prevent="!busy && (dragOverUpload = true)"
+        @dragleave.prevent="dragOverUpload = false"
+        @drop.prevent="handleUploadDrop"
       >
-        上传
-      </button>
+        <span>{{ dragOverUpload ? '松开上传 JSON' : '上传 / 拖入 JSON' }}</span>
+      </div>
       <input
         ref="uploadInputRef"
         hidden
         type="file"
-        accept=".json"
+        accept=".json,application/json"
         :disabled="busy"
         @change="
           (e) => {
@@ -334,3 +364,35 @@ function addPlan(copy: boolean) {
     <p v-else class="hint">导入普通作业后，可预览编队、干员技能与战斗步骤。</p>
   </div>
 </template>
+
+<style scoped>
+.upload-dropzone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    border-color var(--dur-state),
+    background var(--dur-state),
+    color var(--dur-state);
+}
+.upload-dropzone:hover:not(.is-disabled),
+.upload-dropzone.is-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.upload-dropzone.is-disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+</style>

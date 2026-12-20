@@ -1145,3 +1145,38 @@ func TestNotificationSettingsSecrets(t *testing.T) {
 		t.Fatal("failed to clear")
 	}
 }
+
+func TestValidateMAAJSONContent(t *testing.T) {
+	t.Parallel()
+	validCases := []struct {
+		name string
+		body []byte
+	}{
+		{"plain object", []byte(`{"title":"test","plans":[]}`)},
+		{"utf8 bom object", append([]byte{0xEF, 0xBB, 0xBF}, []byte("{\"stage_name\":\"1-7\"}\n")...)},
+	}
+	for _, tc := range validCases {
+		if err := validateMAAJSONContent(tc.body); err != nil {
+			t.Fatalf("%s unexpectedly rejected: %v", tc.name, err)
+		}
+	}
+
+	invalidCases := []struct {
+		name string
+		body []byte
+	}{
+		{"shell script renamed json", []byte("#!/bin/sh\nrm -rf /\n")},
+		{"html script", []byte("<script>alert(1)</script>")},
+		{"polyglot trailing garbage", []byte(`{"a":1}<script>alert(1)</script>`)},
+		{"two json objects", []byte(`{"a":1}{"b":2}`)},
+		{"json array", []byte(`[1,2,3]`)},
+		{"json null", []byte(`null`)},
+		{"nul byte", []byte("{\"a\":1}\x00")},
+		{"invalid utf8", []byte{0xff, 0xfe, '{', '}'}},
+	}
+	for _, tc := range invalidCases {
+		if err := validateMAAJSONContent(tc.body); err == nil {
+			t.Fatalf("%s unexpectedly accepted", tc.name)
+		}
+	}
+}
