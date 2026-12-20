@@ -14,16 +14,53 @@
 >
 > Redroid 需要可用的 `binder`、`hwbinder`、`vndbinder` 三个设备和 `memfd`。裸机或虚拟机已有传统 Binder 设备时也可使用。PVE 的自动透传脚本需要**宿主机**支持 BinderFS，换 LXC 内的系统无法补齐宿主机缺少的驱动。遇到设备缺失或权限错误，请看 [Binder 排障说明](docs/TROUBLESHOOTING.md#1-开机失败缺少-binder)。
 
-**PVE 用户（实验性）**　从包含宿主机脚本的可信 Release 下载 `pve-setup.sh`。在 PVE 上运行 `bash pve-setup.sh`，按提示新建 Debian 12 LXC 或选择已停止的容器。完成后复制脚本输出的第二条命令，在该 LXC 中安装面板。详见[安装条件与回退](deploy/README.md#pve-lxc)。
+### 方案一：PVE 宿主机新建 LXC（推荐 HomeLab）
 
-**Debian / Ubuntu 裸机或虚拟机**　在具备 systemd、Android Binder 内核支持和 memfd 的系统上，从可信的 GitHub Release 下载面板脚本。amd64 为验证基线，arm64 为实验支持。先用 `bash bootstrap.sh --dry-run` 查看主机检查和安装计划，再执行第二行。
+**第 1 步 · 在 PVE 宿主机（root）准备独立 LXC 与 BinderFS**
+
+```bash
+curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/pve-setup.sh
+# 1) 先只读演练，查看默认配置（4 核 / 6 GiB / 40 GiB / vmbr0 / Debian 12 非特权 CT）
+bash pve-setup.sh --create --dry-run
+# 2) 确认无误后执行（写入前仍会弹出 [y/N] 确认）
+bash pve-setup.sh --create
+```
+
+> 可按需追加参数覆盖默认值：`--ctid 108`、`--cores 4`、`--memory 6144`、`--disk 40`、`--storage local-lvm`、`--bridge vmbr0`、`--gpu renderD128`；若已有已关机的 Debian/Ubuntu CT，可改用 `bash pve-setup.sh --ctid <ID>`。随时可用 `bash pve-setup.sh --rollback --ctid <ID>` 撤销宿主机适配。详见[安装条件与回退](deploy/README.md#pve-lxc)。
+
+**第 2 步 · 进入新建的 LXC 安装面板**
+
+`pve-setup.sh` 完成后会自动启动 CT 并把安装脚本放进容器，同时在末尾打印精确命令。进入 CT 后先演练再安装：
+
+```bash
+pct enter <新CTID>
+# 以 pve-setup.sh 末尾打印的路径为准
+bash /root/maa-ezgui-install/bootstrap.sh --dry-run
+bash /root/maa-ezgui-install/bootstrap.sh
+```
+
+---
+
+### 方案二：Debian / Ubuntu 裸机、虚拟机或已配置 Binder 的 LXC
+
+在具备 `systemd`、Android Binder 内核支持和 `memfd` 的系统上执行（`amd64` 为验证基线，`arm64` 为实验支持）：
 
 ```bash
 curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/bootstrap.sh
+# 先只读演练，检查依赖与安装计划
+bash bootstrap.sh --dry-run
+# 确认无误后正式安装
 sudo bash bootstrap.sh
 ```
 
-安装完成后，在可信网络中访问面板所在系统的 IP 和端口 `8088`，设置管理员密码。总览页的首次使用引导会检查运行环境，带你安装游戏、登录并验证一次自动化任务。在「任务与排程」应用生效序列后，面板后台会按时运行，关闭浏览器也不受影响。详见[安装与发布说明](deploy/README.md)及[排障手册](docs/TROUBLESHOOTING.md)。
+---
+
+### 第 3 步 · 首次打开面板完成引导
+
+1. 在可信网络（局域网或 Tailscale）中打开 `http://<主机IP>:8088`，设置管理员密码。
+2. 跟随总览页的**首次使用引导**完成环境检查、游戏安装与登录，并试跑一次任务。
+3. 在「任务与排程」中应用生效序列后，面板会在后台按时自动运行，关闭浏览器也不受影响。
+4. 如遇启动、投屏或网络异常，可执行 `maa-ezgui doctor`（或 `bash deploy/doctor.sh --standalone`）体检，详见[安装与发布说明](deploy/README.md)和[排障手册](docs/TROUBLESHOOTING.md)。
 
 ## 核心特性（v0.1）
 
