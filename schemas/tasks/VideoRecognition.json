@@ -1,0 +1,21 @@
+{
+  "id": "VideoRecognition",
+  "version": 1,
+  "label": "视频作业识别",
+  "description": "读取本地作战录像视频并识别生成作业数据",
+  "executor": "maa",
+  "maaType": "VideoRecognition",
+  "retrySafety": "safe",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "filename",
+      "label": "作战视频文件路径",
+      "type": "string",
+      "default": "",
+      "placeholder": "如 videos/copilot.mp4",
+      "risk": "low"
+    }
+  ]
+}

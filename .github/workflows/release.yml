@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (defaults to the selected tag or a manual prerelease)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify Go, schemas and deployment scripts
+        run: |
+          # A fresh checkout has no generated SPA for go:embed.
+          mkdir -p web/dist
+          touch web/dist/.placeholder
+          make verify-gate
+          for script in deploy/*.sh; do bash -n "$script"; done
+
+  build-release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('v0.0.0-manual.{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Validate tag and build embedded SPA once
+        run: |
+          [[ "$VERSION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          git check-ref-format "refs/tags/$VERSION"
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            test "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$GITHUB_SHA"
+          fi
+          pnpm --dir web install --frozen-lockfile
+          make web
+      - name: Package Linux releases
+        run: |
+          make release-bundle ARCH=amd64
+          make release-bundle ARCH=arm64
+          cd dist/release
+          sha256sum maa-ezgui-linux-{amd64,arm64}.tar.gz bootstrap.sh pve-setup.sh binder.py > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ startsWith(env.VERSION, 'v0.0.0-manual.') }}
+          generate_release_notes: true
+          body: Linux amd64 is the supported baseline. Linux arm64 is experimental.
+          fail_on_unmatched_files: true
+          files: |
+            dist/release/maa-ezgui-linux-amd64.tar.gz
+            dist/release/maa-ezgui-linux-arm64.tar.gz
+            dist/release/bootstrap.sh
+            dist/release/pve-setup.sh
+            dist/release/binder.py
+            dist/release/SHA256SUMS

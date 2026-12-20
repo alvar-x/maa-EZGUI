@@ -1,0 +1,884 @@
+openapi: 3.1.0
+info:
+  title: maa-EZGUI Control Plane API
+  version: 1.1.0
+  description: >
+    Platform-agnostic HTTP + SSE + Screen WS API contract for maa-EZGUI.
+    Frontend layers depend solely on this contract and declarative Task Schemas.
+servers:
+  - url: /api/v1
+paths:
+  /extensions/icons/{kind}/{id}:
+    get:
+      summary: Read a local MaaCore icon by indexed ID
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [avatar, items] } }
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$' } }
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        "200":
+          description: Display image from the active resource bundle
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        "304": { description: Unchanged icon }
+        "401": { description: Login required }
+        "404": { description: Unknown ID or unavailable image }
+  /extensions/catalog:
+    get:
+      summary: Installed base MaaCore resources for extension tools
+      responses:
+        "200":
+          description: Missing resources yield empty collections
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sim, operators, items, games, professions, sortIndex]
+                properties:
+                  sim: { type: boolean }
+                  operators:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        rarity: { type: integer }
+                        tags: { type: array, items: { type: string } }
+                  items: { type: object, additionalProperties: { type: string } }
+                  games: { type: object, additionalProperties: { type: string } }
+                  professions: { type: object, description: Profession code by operator ID, additionalProperties: { type: string } }
+                  sortIndex: { type: object, description: Battle data sort index by operator ID, additionalProperties: { type: integer } }
+        "503": { description: Invalid active bundle }
+  /extensions/copilot/{code}:
+    get:
+      summary: Retrieve a single JSON operation from prts.maa.plus
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string, pattern: '^[1-9][0-9]{0,17}$' } }
+      responses:
+        "200":
+          description: Decoded operation content
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { description: Invalid code }
+        "502": { description: Lookup failed or invalid response }
+  /runs/{runId}/recognition:
+    get:
+      summary: Final recognition callbacks from the latest attempt
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Absent results are omitted. Simulated runs have no recognition data.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sim]
+                properties:
+                  sim: { type: boolean }
+                  depot:
+                    description: Final DepotInfo with validated home screen currencies and any single (7003) or ten-pull (7004) permits read from the depot.
+                    type: object
+                    additionalProperties: { type: integer }
+                  exactCurrencies:
+                    description: Currency IDs read from the home screen and validated against DepotInfo when available.
+                    type: array
+                    uniqueItems: true
+                    items: { type: string, enum: ["4001", "4003", "4002"] }
+                  operators: { type: array, items: { type: object } }
+                  tags: { type: array, items: { type: string } }
+        "404": { description: Attempt unavailable }
+  /health/live:
+    get:
+      summary: Liveness probe
+      responses:
+        "200": { description: Process alive }
+  /health/ready:
+    get:
+      summary: Readiness probe (sleeping Redroid is healthy)
+      responses:
+        "200": { description: Control plane ready }
+  /auth/status:
+    get:
+      summary: Check auth initialization & current session state
+      responses:
+        "200": { description: Auth status }
+  /auth/setup:
+    post:
+      summary: First-time password setup (when uninitialized)
+      responses:
+        "200": { description: Password configured and session issued }
+  /auth/login:
+    post:
+      summary: Login with password / Access Key (sets 14-day HttpOnly session cookie)
+      responses:
+        "200": { description: Authenticated }
+        "429": { description: Rate limited }
+  /auth/logout:
+    post:
+      summary: Revoke current session
+      responses:
+        "200": { description: Logged out }
+  /auth/logout-all:
+    post:
+      summary: Revoke all sessions across devices
+      responses:
+        "200": { description: All sessions revoked }
+  /auth/password:
+    post:
+      summary: Change Access Key / password (min 8 characters)
+      responses:
+        "200": { description: Password updated }
+  /onboarding/status:
+    get:
+      summary: Read the eight first-use checks for the authenticated panel
+      responses:
+        "200":
+          description: Live onboarding status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OnboardingStatus' }
+        "401": { description: Authentication required }
+  /onboarding/state:
+    post:
+      summary: Save only the supplied first-use flags for the authenticated panel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                dismissed: { type: boolean }
+                arknightsInstalled: { type: boolean }
+                gameLoggedIn: { type: boolean }
+      responses:
+        "200":
+          description: Updated onboarding status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OnboardingStatus' }
+        "400": { description: Invalid flags }
+        "401": { description: Authentication required }
+  /overview:
+    get:
+      summary: Full Overview snapshot (device, live step progress, quick actions, recent runs, daily tips)
+      responses:
+        "200": { description: OverviewSnapshot }
+  /events:
+    get:
+      summary: Server-Sent Events stream for real-time state, step progress, and logs
+      responses:
+        "200": { description: text/event-stream }
+  /schemas/tasks:
+    get:
+      summary: List all declarative StepDefinitions
+      responses:
+        "200": { description: Array of StepDefinition }
+  /screen/open-game:
+    post:
+      summary: Boot Redroid if needed, wait ADB, launch Bilibili Arknights, start screen server, issue lease
+      responses:
+        "200": { description: LeaseInfo }
+  /screen/open:
+    post:
+      summary: Attach screen stream without restarting game, issue lease
+      responses:
+        "200": { description: LeaseInfo }
+  /screen/leases/{leaseId}/heartbeat:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Renew browser screen lease (every 10s; expires after 35s)
+      responses:
+        "200": { description: LeaseInfo }
+  /screen/leases/{leaseId}:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Release screen lease; stops ws-scrcpy and starts idle countdown per power policy if last lease
+      responses:
+        "200": { description: Lease released }
+  /device/open-vm:
+    post:
+      summary: Boot Android VM (Redroid) and wait for ADB readiness without opening screen stream
+      responses:
+        "200": { description: Device ready }
+  /device/shutdown:
+    post:
+      summary: Gracefully sync and power off Android VM (stops active screen stream)
+      responses:
+        "200": { description: Device stopped }
+  /device/power-policy:
+    post:
+      summary: Set VM startup/power policy (screen_idle_10m | panel_active | always_on)
+      responses:
+        "200": { description: Updated powerPolicy and keepAlive state }
+  /device/launch-game:
+    post:
+      summary: Launch Bilibili Arknights on ready Android VM without resetting screen lease
+      responses:
+        "200": { description: Game launch triggered }
+  /device/keyevent:
+    post:
+      summary: Send Android navigation keyevent (home | back) to ready VM
+      responses:
+        "200": { description: Keyevent delivered }
+  /device/volume:
+    get:
+      summary: Query Android media volume (current / max)
+      responses:
+        "200": { description: Volume state }
+    post:
+      summary: Adjust Android media volume
+      responses:
+        "200": { description: Updated volume state }
+  /device/files:
+    get:
+      summary: List files under Android /sdcard via ADB
+      responses:
+        "200": { description: Device file listing }
+  /device/files/upload:
+    post:
+      summary: Push a file to Android /sdcard via ADB
+      responses:
+        "200": { description: File uploaded }
+  /device/files/download:
+    get:
+      summary: Pull a file from Android /sdcard via ADB
+      responses:
+        "200": { description: File binary stream }
+  /device/keep-alive:
+    post:
+      summary: Toggle explicit keep-alive override (maps to always_on / screen_idle_10m)
+      responses:
+        "200": { description: Updated keep-alive state }
+  /maa/files:
+    get:
+      summary: List files inside whitelisted MAA safe directory scope (infrast | copilot | tasks | videos)
+      responses:
+        "200": { description: Scoped MAA file list }
+    delete:
+      summary: Delete a file or empty directory inside whitelisted MAA safe scope
+      responses:
+        "200": { description: Entry deleted }
+  /maa/files/upload:
+    post:
+      summary: Upload file with strict extension and size limits into whitelisted MAA safe scope
+      parameters:
+        - name: scope
+          in: query
+          description: Sets the multipart request limit before parsing and must match the form scope when provided.
+          schema: { type: string, enum: [infrast, copilot, tasks, videos] }
+      responses:
+        "200": { description: Uploaded file metadata and usagePath }
+  /maa/files/download:
+    get:
+      summary: Download a file from whitelisted MAA safe scope
+      responses:
+        "200": { description: File attachment }
+  /maa/files/mkdir:
+    post:
+      summary: Create a subdirectory inside whitelisted MAA safe scope
+      responses:
+        "201": { description: Subdirectory created }
+  /runs:
+    get:
+      summary: List recent runs with step results
+      responses:
+        "200": { description: Array of RunSummary }
+  /runs/ephemeral:
+    post:
+      summary: Execute Overview quick checklist ("一键长草") as a temporary one-off run without mutating templates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force: { type: boolean, default: false }
+                requestKey: { type: string }
+                taskId: { type: string }
+                name: { type: string }
+                visual: { type: object }
+      responses:
+        "201": { description: Enqueued Run }
+        "409": { $ref: '#/components/responses/ExclusiveWindow' }
+  /runs/manual:
+    post:
+      summary: Enqueue an existing SingleTask immediately
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force: { type: boolean, default: false }
+                requestKey: { type: string }
+                taskId: { type: string }
+                name: { type: string }
+                visual: { type: object }
+      responses:
+        "201": { description: Enqueued Run }
+        "409": { $ref: '#/components/responses/ExclusiveWindow' }
+  /runs/active/cancel:
+    post:
+      summary: Stop active MAA run and optionally retain screen lease for full takeover
+      responses:
+        "200": { description: Cancellation requested }
+  /runs/{runId}/logs:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Fetch stdout/stderr logs for a run's latest attempt
+      responses:
+        "200": { description: Attempt logs }
+  /tasks:
+    get:
+      summary: List SingleTasks (visual and source mode)
+      parameters:
+        - { $ref: '#/components/parameters/IncludeEphemeral' }
+      responses:
+        "200":
+          description: Array of SingleTask
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks: { type: array, items: { $ref: '#/components/schemas/SingleTask' } }
+    post:
+      summary: Create a SingleTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SingleTask' }
+      responses:
+        "201": { description: Created SingleTask }
+  /tasks/{taskId}:
+    parameters:
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Get SingleTask detail + plan reference impact count
+      responses:
+        "200": { description: SingleTask detail }
+    put:
+      summary: Update SingleTask (increments revision)
+      responses:
+        "200": { description: Updated SingleTask }
+    delete:
+      summary: Archive or delete SingleTask (rejects if referenced unless archived)
+      responses:
+        "200": { description: Deleted/Archived }
+  /tasks/dry-run:
+    post:
+      summary: Compile and dry-run an unsaved visual task draft against frozen MAA runtime
+      responses:
+        "200": { description: DryRunResult }
+  /tasks/{taskId}/dry-run:
+    parameters:
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Compile and dry-run a SingleTask against frozen MAA runtime
+      responses:
+        "200": { description: DryRunResult }
+  /tasks/{taskId}/copy-visual:
+    parameters:
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Save a source-mode TOML task as a new editable visual copy without altering original
+      responses:
+        "201": { description: Created visual SingleTask }
+  /plans:
+    get:
+      summary: List DailyPlans and WeeklyPlans with entries and schedules
+      parameters:
+        - { $ref: '#/components/parameters/IncludeEphemeral' }
+      responses:
+        "200":
+          description: Array of PlanWithSchedule
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plans: { type: array, items: { $ref: '#/components/schemas/PlanWithSchedule' } }
+    post:
+      summary: Create a DailyPlan or WeeklyPlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlanWithSchedule' }
+      responses:
+        "201": { description: Created Plan }
+  /plans/{planId}:
+    parameters:
+      - { name: planId, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Update Plan entries (enforcing non-circular Daily->Task, Weekly->Daily|Task rules)
+      responses:
+        "200": { description: Updated Plan }
+    delete:
+      summary: Delete Plan (rejects if DailyPlan is referenced by a WeeklyPlan)
+      responses:
+        "200": { description: Deleted }
+  /schedules/{scheduleId}:
+    parameters:
+      - { name: scheduleId, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Enable/disable or configure schedule timezone & catch-up window
+      responses:
+        "200": { description: Updated Schedule }
+  /incidents:
+    get:
+      summary: List 3-layer black-box incidents
+      responses:
+        "200": { description: Array of Incident }
+  /incidents/{incidentId}/resolve:
+    parameters:
+      - { name: incidentId, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Mark incident resolved
+      responses:
+        "200": { description: Resolved }
+  /settings:
+    get:
+      summary: Get Settings (Update policies, timezone, grace seconds, node capabilities)
+      responses:
+        "200":
+          description: SettingsSnapshot with masked notification credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SettingsEnvelope' }
+    put:
+      summary: Update user settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PanelSettings' }
+      responses:
+        "200":
+          description: Updated settings with masked notification credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SettingsEnvelope' }
+        "400": { description: Invalid settings or incomplete notification channel }
+  /sequence:
+    get:
+      summary: Read the applied sequence and seven-day projection
+      responses:
+        "200": { description: SequencePreview with optional exclusiveWindow }
+    put:
+      summary: Apply a sequence with optimistic revision checking
+      requestBody: { $ref: '#/components/requestBodies/ApplySequence' }
+      responses:
+        "200": { description: Applied sequence and projection }
+        "409": { description: Stale revision or duplicate or consumed date schedule }
+  /sequence/apply:
+    post:
+      summary: Apply a sequence with optimistic revision checking
+      requestBody: { $ref: '#/components/requestBodies/ApplySequence' }
+      responses:
+        "200": { description: Applied sequence and projection }
+        "409": { description: Stale revision or duplicate or consumed date schedule }
+  /sequence/preview:
+    post:
+      summary: Project a draft across up to seven days without consuming any schedules
+      responses:
+        "200": { description: SequencePreview with optional exclusiveWindow }
+  /date-schedules:
+    post:
+      summary: Create a single-use calendar ending within 90 days
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DateSchedule' }
+      responses:
+        "201":
+          description: Created calendar
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DateSchedule' }
+        "400": { description: Invalid calendar or conflicts with an alternative time }
+  /date-schedules/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read a date schedule including its consumption state
+      responses:
+        "200":
+          description: Date schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DateSchedule' }
+        "404": { description: Unknown date schedule }
+  /prts/events:
+    get:
+      summary: Read CN events or the last cached or built-in calendar
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 90 } }
+        - { name: refresh, in: query, schema: { type: integer, enum: [0, 1], default: 0 } }
+      responses:
+        "200":
+          description: Event calendar in Asia/Shanghai
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source: { enum: [live, cache, fallback] }
+                  fetchedAt: { type: integer }
+                  stale: { type: boolean }
+                  error: { type: string }
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        title: { type: string }
+                        category: { enum: [sidestory, vignette, cc, rerun, banner, maintenance, other] }
+                        startDate: { type: string, format: date }
+                        endDate: { type: string, format: date }
+                        color: { enum: [blue, amber, emerald, violet, rose, slate] }
+                        status: { enum: [active, planned, ended] }
+                        url: { type: string, format: uri }
+  /incidents/{incidentId}:
+    parameters:
+      - { name: incidentId, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read incident evidence and execution context
+      responses:
+        "200":
+          description: IncidentDetail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incident: { type: object }
+                  attempt: { type: [object, "null"] }
+                  meta: { type: [object, "null"] }
+                  steps: { type: array, items: { type: object } }
+                  interventions: { type: array, items: { type: object } }
+                  maa:
+                    type: object
+                    properties:
+                      stdout: { type: string }
+                      stderr: { type: string }
+                      inputToml: { type: string }
+                      truncated: { type: boolean }
+                  android:
+                    type: object
+                    properties:
+                      logcat: { type: string }
+                      truncated: { type: boolean }
+                  visual:
+                    type: object
+                    properties:
+                      hasScreenshot: { type: boolean }
+                      screenshotUrl: { type: string }
+        "404": { description: Unknown incident }
+  /incidents/{incidentId}/diagnostics:
+    parameters:
+      - { name: incidentId, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Download a local sanitized ZIP of diagnostic labels, log counts and hints
+      responses:
+        "200":
+          description: Archive containing report.json without original logs or screenshots
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        "401": { description: Authentication required }
+        "404": { description: Unknown incident }
+        "500": { description: Diagnostics unavailable }
+  /incidents/{incidentId}/screenshot:
+    parameters:
+      - { name: incidentId, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read the failure screenshot within the managed attempts directory
+      responses:
+        "200":
+          description: Failure screenshot
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        "404": { description: Screenshot unavailable }
+  /updates/status:
+    get:
+      summary: Update center status
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "409": { description: Device or update operation busy or no rollback available }
+  /updates/maa/check:
+    post:
+      summary: Update center maa/check
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "409": { description: Device or update operation busy or no rollback available }
+  /updates/maa/apply:
+    post:
+      summary: Update center maa/apply
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "409": { description: Device or update operation busy or no rollback available }
+  /updates/maa/rollback:
+    post:
+      summary: Update center maa/rollback
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "409": { description: Device or update operation busy or no rollback available }
+  /updates/apk/check:
+    post:
+      summary: Update center apk/check
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "409": { description: Device or update operation busy or no rollback available }
+  /updates/apk/apply:
+    post:
+      summary: Update center apk/apply
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "409": { description: Device or update operation busy or no rollback available }
+  /updates/history/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Dismiss a record from recent update audit history
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "400": { description: Invalid update history ID }
+  /system/reset-defaults:
+    post:
+      summary: Restore built-in default tasks/plans/settings
+      responses:
+        "200": { description: Defaults restored }
+  /system/restart:
+    post:
+      summary: Gracefully drain and trigger systemd restart of maa-ezgui
+      responses:
+        "200": { description: Restart scheduled }
+components:
+  requestBodies:
+    ApplySequence:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [sequence, expectedRevision]
+            properties:
+              sequence: { $ref: '#/components/schemas/Sequence' }
+              expectedRevision: { type: integer, minimum: 1 }
+  parameters:
+    IncludeEphemeral:
+      name: includeEphemeral
+      in: query
+      description: Include hidden snapshots referenced by plans and schedules.
+      schema: { type: integer, enum: [0, 1], default: 0 }
+  responses:
+    ExclusiveWindow:
+      description: Confirm with force to enqueue during an exclusive date schedule
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { const: exclusive_window_active }
+              exclusiveWindow: { type: object }
+    UpdateStatus:
+      description: Current update status and history
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              maa: { $ref: '#/components/schemas/Track' }
+              apk: { $ref: '#/components/schemas/Track' }
+              history: { type: array, items: { $ref: '#/components/schemas/Candidate' } }
+  schemas:
+    SettingsEnvelope:
+      type: object
+      required: [settings]
+      properties:
+        settings: { $ref: '#/components/schemas/PanelSettings' }
+    PanelSettings:
+      type: object
+      description: Nonempty webhookUrl, telegramToken and smtpPassword return as eight asterisks. Submit the mask to retain a secret, or clear all fields of a channel to disable it.
+      properties:
+        maxSequenceBlocks: { type: integer }
+        maaAutoUpdate: { type: boolean }
+        maaUpdateDelaySec: { type: integer }
+        apkAutoUpdate: { type: boolean }
+        apkUpdateDelaySec: { type: integer }
+        graceShutdownSec: { type: integer }
+        timezone: { type: string }
+        updateProxyUrl: { type: string }
+        webhookUrl: { type: string }
+        notifications:
+          type: object
+          description: Omission preserves saved Telegram and SMTP channels. SMTP uses implicit TLS on port 465 with the sender as username.
+          properties:
+            telegramToken: { type: string }
+            telegramChatId: { type: string }
+            smtpHost: { type: string }
+            smtpFrom: { type: string }
+            smtpTo: { type: string }
+            smtpPassword: { type: string }
+    OnboardingStatus:
+      type: object
+      required: [completedCount, totalCount, allCompleted, dismissed, steps, checkedAt]
+      properties:
+        completedCount: { type: integer, minimum: 0, maximum: 8 }
+        totalCount: { type: integer, const: 8 }
+        allCompleted: { type: boolean }
+        dismissed: { type: boolean }
+        checkedAt: { type: integer, format: int64, description: Unix milliseconds }
+        steps:
+          type: array
+          minItems: 8
+          maxItems: 8
+          items: { $ref: '#/components/schemas/OnboardingStep' }
+    OnboardingStep:
+      type: object
+      required: [id, title, status, summary]
+      properties:
+        id: { enum: [panel_service, docker_env, android_kernel, redroid_image, maa_env, arknights_apk, game_login, first_test_run] }
+        title: { type: string }
+        status: { enum: [done, action, blocked] }
+        summary: { type: string }
+        detail: { type: string }
+        hint: { type: string }
+        actionKind: { enum: [settings, install, login, test] }
+    SingleTask:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        mode: { enum: [visual, source] }
+        ephemeral: { type: boolean, default: false, description: Hidden from the task library }
+        defaultLocalTime: { type: string }
+        visual: { type: object }
+        archived: { type: boolean }
+    Plan:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { enum: [daily, weekly] }
+        name: { type: string }
+        ephemeral: { type: boolean, default: false, description: Hidden from the plan library }
+        entries: { type: array, items: { type: object } }
+    PlanWithSchedule:
+      type: object
+      required: [plan]
+      properties:
+        plan: { $ref: '#/components/schemas/Plan' }
+        schedule: { type: object }
+    Sequence:
+      type: object
+      required: [blocks]
+      properties:
+        timezone: { type: string, default: Asia/Shanghai }
+        repeatMode: { enum: [loop, once, once_remove], default: loop }
+        blocks:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              position: { type: integer }
+              kind: { enum: [single, daily, weekly, date_schedule] }
+              refId: { type: string }
+              override: { $ref: '#/components/schemas/Override' }
+    Override:
+      type: object
+      properties:
+        replaceBase: { type: boolean, default: false, description: Skip the original plan slots on this date. }
+        dailyPlanId: { type: string, description: Daily plan to include on this date. }
+        sourceWeekday: { type: integer, minimum: 0, maximum: 6, description: Original weekday for matching weekly plan slots (Sunday is 0). }
+        insertedTasks: { type: array, items: { $ref: '#/components/schemas/ExtraSlot' } }
+        compositeTasks: { type: array, items: { $ref: '#/components/schemas/ExtraSlot' } }
+        timeOverrides: { type: object, additionalProperties: { type: string } }
+        removedSlotIds: { type: array, items: { type: string }, description: Child daily-plan slot IDs omitted on this weekly entry instance only. }
+        trimmedWeekdays: { type: array, items: { type: integer, minimum: 0, maximum: 6 } }
+        displayName: { type: string }
+    ExtraSlot:
+      type: object
+      properties:
+        id: { type: string }
+        taskId: { type: string }
+        localTime: { type: string }
+    DateSchedule:
+      type: object
+      required: [startDate, endDate, entries]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string, default: 日期排班 }
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+        consumed: { type: boolean, readOnly: true }
+        createdAt: { type: integer, readOnly: true }
+        entries:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              kind: { enum: [single, daily, weekly] }
+              date: { type: string, format: date }
+              endDate: { type: string, format: date }
+              taskId: { type: string }
+              dailyPlanId: { type: string }
+              weeklyPlanId: { type: string }
+              localTime: { type: string }
+              weekday: { type: integer, minimum: 0, maximum: 6 }
+              removedDates: { type: array, items: { type: string, format: date } }
+              override: { $ref: '#/components/schemas/Override' }
+              dayOverrides: { type: object, additionalProperties: { $ref: '#/components/schemas/Override' } }
+              colorRatio: { type: number }
+    Candidate:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { enum: [maa, apk] }
+        version: { type: string }
+        identityHash: { type: string }
+        firstSeenAt: { type: integer }
+        eligibleAt: { type: integer }
+        updatedAt: { type: integer }
+        status: { type: string }
+        error: { type: string }
+    Track:
+      type: object
+      properties:
+        kind: { enum: [maa, apk] }
+        autoUpdate: { type: boolean }
+        delaySec: { type: integer, default: 3600 }
+        currentVersion: { type: string }
+        previousVersion: { type: string }
+        canRollback: { type: boolean }
+        skippedVersions: { type: array, items: { type: string } }
+        packageName: { type: string }
+        installedVersionCode: { type: integer }
+        installedVersionName: { type: string }
+        status: { enum: [idle, discovered, observing, downloading, streaming, verifying, ready, activating, installing, active, failed, rolled_back] }
+        lastCheckedAt: { type: integer }
+        lastError: { type: string }
+        candidate:
+          oneOf:
+            - { $ref: '#/components/schemas/Candidate' }
+            - { type: "null" }

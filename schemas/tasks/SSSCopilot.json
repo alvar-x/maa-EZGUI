@@ -1,0 +1,22 @@
+{
+  "id": "SSSCopilot",
+  "version": 1,
+  "label": "保全派驻",
+  "description": "自动加载并循环执行保全派驻作业 JSON（路径相对 $MAA_CONFIG_DIR/ssscopilot 或绝对路径）",
+  "executor": "maa",
+  "maaType": "SSSCopilot",
+  "retrySafety": "conditional",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "filename",
+      "label": "保全作业 JSON 路径",
+      "type": "string",
+      "default": "",
+      "placeholder": "如 plan.json（相对于 $MAA_CONFIG_DIR/ssscopilot）",
+      "risk": "low"
+    },
+    { "key": "loop_times", "label": "循环执行次数", "type": "integer", "default": 1, "min": 1, "max": 99, "risk": "low" }
+  ]
+}

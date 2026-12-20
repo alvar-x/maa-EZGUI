@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 3,
+  "description": "Declarative Task Step Definitions for maa-EZGUI synced with latest MaaAssistantArknights (MaaCore) & maa-cli official integration protocol.",
+  "steps": [
+    "StartUp",
+    "Recruit",
+    "Infrast",
+    "Fight",
+    "Mall",
+    "Award",
+    "RemainingSanity",
+    "Roguelike",
+    "Reclamation",
+    "Copilot",
+    "SSSCopilot",
+    "ParadoxCopilot",
+    "Depot",
+    "OperBox",
+    "Custom",
+    "VideoRecognition",
+    "CloseDown"
+  ]
+}

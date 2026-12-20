@@ -1,0 +1,19 @@
+{
+  "id": "Award",
+  "version": 1,
+  "label": "领取奖励",
+  "description": "领取日常/周常任务奖励、邮件、免费单抽与合成玉活动奖励",
+  "executor": "maa",
+  "maaType": "Award",
+  "retrySafety": "safe",
+  "defaultEnabled": true,
+  "riskLevel": "low",
+  "fields": [
+    { "key": "award", "label": "日常/周常任务奖励", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "mail", "label": "领取所有邮件", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "recruit", "label": "免费单抽（限定池）", "type": "boolean", "default": false, "risk": "low" },
+    { "key": "orundum", "label": "幸运墙合成玉", "type": "boolean", "default": false, "risk": "low" },
+    { "key": "mining", "label": "限时开采许可", "type": "boolean", "default": false, "risk": "low" },
+    { "key": "specialaccess", "label": "限时签到活动", "type": "boolean", "default": false, "risk": "low" }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "id": "StartUp",
+  "version": 2,
+  "label": "开始唤醒",
+  "description": "启动明日方舟客户端、自动签到、可选切换已登录账号并进入主界面（若容器未开机将自动先唤醒）",
+  "executor": "maa",
+  "maaType": "StartUp",
+  "retrySafety": "safe",
+  "defaultEnabled": true,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "client_type",
+      "label": "客户端类型",
+      "type": "select",
+      "default": "Bilibili",
+      "options": [
+        { "value": "Bilibili", "label": "Bilibili 服" },
+        { "value": "Official", "label": "官服 (Official)" },
+        { "value": "txwy", "label": "繁中服 (txwy)" },
+        { "value": "YoStarEN", "label": "国际服 (EN)" },
+        { "value": "YoStarJP", "label": "日服 (JP)" },
+        { "value": "YoStarKR", "label": "韩服 (KR)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "start_game_enabled",
+      "label": "自动启动游戏客户端",
+      "type": "boolean",
+      "default": true,
+      "risk": "low"
+    },
+    {
+      "key": "account_name",
+      "label": "切换账号（留空不切换）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "placeholder": "仅填已登录账号唯一片段，如 4567 或昵称",
+      "risk": "low"
+    }
+  ]
+}

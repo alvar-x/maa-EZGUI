@@ -1,0 +1,37 @@
+{
+  "id": "Mall",
+  "version": 3,
+  "label": "信用收支",
+  "description": "访问好友领取信用并自动采购；会客室信息板/线索交流/赠送线索请在「基建换班」中设置并执行",
+  "executor": "maa",
+  "maaType": "Mall",
+  "retrySafety": "conditional",
+  "defaultEnabled": true,
+  "riskLevel": "low",
+  "fields": [
+    { "key": "visit_friends", "label": "访问好友", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "credit_fight", "label": "借助战打 OF-1 赚信用", "type": "boolean", "default": false, "risk": "low" },
+    {
+      "key": "formation_index",
+      "label": "打 OF-1 所用编队栏位",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "visibleWhen": { "credit_fight": [true] },
+      "options": [
+        { "value": 0, "label": "当前编队 (0)" },
+        { "value": 1, "label": "第一编队 (1)" },
+        { "value": 2, "label": "第二编队 (2)" },
+        { "value": 3, "label": "第三编队 (3)" },
+        { "value": 4, "label": "第四编队 (4)" }
+      ],
+      "risk": "low"
+    },
+    { "key": "shopping", "label": "信用交易所自动购物", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "buy_first", "label": "优先购买列表", "type": "tags", "default": ["招聘许可", "龙门币"], "risk": "low" },
+    { "key": "blacklist", "label": "黑名单（不购买）", "type": "tags", "default": ["加急许可", "家具零件", "碳"], "risk": "low" },
+    { "key": "force_shopping_if_credit_full", "label": "信用溢出时无视黑名单消费", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "only_buy_discount", "label": "仅购买打折商品（仅第二轮购买）", "type": "boolean", "default": false, "risk": "low" },
+    { "key": "reserve_max_credit", "label": "保留 300 信用（仅第二轮购买）", "type": "boolean", "default": false, "risk": "low" }
+  ]
+}

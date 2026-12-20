@@ -1,0 +1,114 @@
+{
+  "id": "Fight",
+  "version": 3,
+  "label": "理智作战",
+  "description": "自动刷取指定关卡、主线/磨难、资源本、当期/复刻活动或剿灭（对齐最新 MAA 完整参数）",
+  "executor": "maa",
+  "maaType": "Fight",
+  "retrySafety": "conditional",
+  "defaultEnabled": true,
+  "riskLevel": "high",
+  "fields": [
+    {
+      "key": "stage",
+      "label": "关卡指定（留空为当前/上次）",
+      "type": "string",
+      "default": "",
+      "placeholder": "如 1-7、CE-6、LS-6、Annihilation、SSReopen-IC",
+      "catalogRef": "stages",
+      "options": [
+        { "value": "1-7", "label": "1-7（固源岩）" },
+        { "value": "CE-6", "label": "CE-6（龙门币）" },
+        { "value": "LS-6", "label": "LS-6（作战记录）" },
+        { "value": "CA-5", "label": "CA-5（技巧概要）" },
+        { "value": "AP-5", "label": "AP-5（采购凭证）" },
+        { "value": "SK-5", "label": "SK-5（碳素）" },
+        { "value": "Annihilation", "label": "Annihilation（当期剿灭）" },
+        { "value": "PR-A-1", "label": "PR-A-1（重装/医疗芯片）" },
+        { "value": "PR-A-2", "label": "PR-A-2（重装/医疗芯片组）" },
+        { "value": "PR-B-1", "label": "PR-B-1（狙击/术师芯片）" },
+        { "value": "PR-B-2", "label": "PR-B-2（狙击/术师芯片组）" },
+        { "value": "PR-C-1", "label": "PR-C-1（先锋/辅助芯片）" },
+        { "value": "PR-C-2", "label": "PR-C-2（先锋/辅助芯片组）" },
+        { "value": "PR-D-1", "label": "PR-D-1（近卫/特种芯片）" },
+        { "value": "PR-D-2", "label": "PR-D-2（近卫/特种芯片组）" }
+      ],
+      "risk": "low"
+    },
+    { "key": "medicine", "label": "使用理智药数量（0 为不使用）", "type": "integer", "default": 0, "min": 0, "max": 999, "risk": "high" },
+    { "key": "expiring_medicine", "label": "优先使用 48h 内过期理智药", "type": "integer", "default": 99, "min": 0, "max": 999, "risk": "high" },
+    { "key": "stone", "label": "使用源石*", "type": "integer", "default": 0, "min": 0, "max": 99, "risk": "high" },
+    { "key": "DrGrandet", "label": "节省理智碎石模式（等 1 点自然恢复后再碎石）", "type": "boolean", "default": false, "risk": "low" },
+    { "key": "times", "label": "指定次数（0 表示不限）", "type": "integer", "default": 0, "min": 0, "max": 999, "omitIfZero": true, "risk": "low" },
+    {
+      "key": "series",
+      "label": "代理连战倍率",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "options": [
+        { "value": 0, "label": "AUTO（自动最大连战）" },
+        { "value": -1, "label": "不切换（保持游戏内当前）" },
+        { "value": 1, "label": "1 倍" },
+        { "value": 2, "label": "2 倍" },
+        { "value": 3, "label": "3 倍" },
+        { "value": 4, "label": "4 倍" },
+        { "value": 5, "label": "5 倍" },
+        { "value": 6, "label": "6 倍" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "client_type",
+      "label": "游戏崩溃自动重启客户端",
+      "type": "select",
+      "default": "",
+      "omitIfEmpty": true,
+      "options": [
+        { "value": "", "label": "不启用崩溃重连" },
+        { "value": "Bilibili", "label": "Bilibili 服" },
+        { "value": "Official", "label": "官服 (Official)" },
+        { "value": "txwy", "label": "繁中服 (txwy)" },
+        { "value": "YoStarEN", "label": "国际服 (EN)" },
+        { "value": "YoStarJP", "label": "日服 (JP)" },
+        { "value": "YoStarKR", "label": "韩服 (KR)" }
+      ],
+      "risk": "low"
+    },
+    { "key": "report_to_penguin", "label": "掉落汇报至企鹅物流", "type": "boolean", "default": false, "risk": "low" },
+    {
+      "key": "penguin_id",
+      "label": "企鹅物流 ID（留空匿名）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "report_to_penguin": [true] },
+      "placeholder": "企鹅物流汇报 ID",
+      "risk": "low"
+    },
+    { "key": "report_to_yituliu", "label": "掉落汇报至明日方舟一图流", "type": "boolean", "default": false, "risk": "low" },
+    {
+      "key": "yituliu_id",
+      "label": "一图流 ID（留空匿名）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "report_to_yituliu": [true] },
+      "placeholder": "一图流汇报 ID",
+      "risk": "low"
+    },
+    {
+      "key": "server",
+      "label": "掉落识别/上报服务器",
+      "type": "select",
+      "default": "CN",
+      "options": [
+        { "value": "CN", "label": "国服 (CN)" },
+        { "value": "US", "label": "国际服 (US)" },
+        { "value": "JP", "label": "日服 (JP)" },
+        { "value": "KR", "label": "韩服 (KR)" }
+      ],
+      "risk": "low"
+    }
+  ]
+}

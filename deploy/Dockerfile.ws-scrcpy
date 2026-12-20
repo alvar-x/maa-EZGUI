@@ -1,0 +1,49 @@
+# Android 13/14/15-compatible ws-scrcpy image built from NetrisTV/ws-scrcpy
+# (fixes IDisplayManager.getDisplayIds NoSuchMethodException present in older 2022 community images).
+FROM node:20-bookworm-slim AS builder
+
+ARG WS_SCRCPY_COMMIT=dcb07d3dd41976985d620f7c275c519d56285ba4
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates git python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git init \
+    && git remote add origin https://github.com/NetrisTV/ws-scrcpy.git \
+    && git fetch --depth 1 origin "${WS_SCRCPY_COMMIT}" \
+    && git checkout --detach FETCH_HEAD
+
+# Disable iOS/Appium native hooks so Linux Redroid builds stay fast and self-contained.
+RUN printf '%s\n' \
+      '{' \
+      '  "USE_BROADWAY": true,' \
+      '  "USE_H264_CONVERTER": true,' \
+      '  "USE_TINY_H264": true,' \
+      '  "USE_WEBCODECS": true,' \
+      '  "INCLUDE_GOOG": true,' \
+      '  "INCLUDE_APPL": false,' \
+      '  "INCLUDE_ADB_SHELL": false,' \
+      '  "INCLUDE_DEV_TOOLS": false,' \
+      '  "INCLUDE_FILE_LISTING": false,' \
+      '  "INCLUDE_QVH": false,' \
+      '  "INCLUDE_WDA": false' \
+      '}' > build.config.override.json
+
+RUN npm install --ignore-scripts --no-audit --no-fund \
+    && npm run dist:prod \
+    && cd dist && npm install --omit=dev --ignore-scripts --no-audit --no-fund
+
+FROM node:20-bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      adb ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /src/dist /app/dist
+
+ENV NODE_ENV=production
+EXPOSE 8000
+WORKDIR /app/dist
+CMD ["node", "./index.js"]

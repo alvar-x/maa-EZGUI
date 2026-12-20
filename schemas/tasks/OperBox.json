@@ -1,0 +1,12 @@
+{
+  "id": "OperBox",
+  "version": 1,
+  "label": "干员识别",
+  "description": "自动扫描并识别当前已拥有干员的列表、精二练度与潜能状态（结果输出至 MAA 日志/回调）",
+  "executor": "maa",
+  "maaType": "OperBox",
+  "retrySafety": "safe",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": []
+}

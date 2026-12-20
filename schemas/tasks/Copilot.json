@@ -1,0 +1,81 @@
+{
+  "id": "Copilot",
+  "version": 1,
+  "label": "自动抄作业",
+  "description": "根据作业 JSON 文件或路径自动编队并执行战斗部署流程（支持循环、助战补位与信赖填充）",
+  "executor": "maa",
+  "maaType": "Copilot",
+  "retrySafety": "conditional",
+  "defaultEnabled": false,
+  "riskLevel": "high",
+  "fields": [
+    {
+      "key": "filename",
+      "label": "作业 JSON 路径",
+      "type": "string",
+      "default": "",
+      "placeholder": "如 copilot/1-7.json（相对或绝对路径）",
+      "risk": "low"
+    },
+    { "key": "loop_times", "label": "循环执行次数", "type": "integer", "default": 1, "min": 1, "max": 999, "risk": "low" },
+    { "key": "use_sanity_potion", "label": "理智不足时自动使用理智药*", "type": "boolean", "default": false, "risk": "high" },
+    { "key": "formation", "label": "自动编队", "type": "boolean", "default": true, "risk": "low" },
+    {
+      "key": "formation_index",
+      "label": "编队栏位",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "visibleWhen": { "formation": [true] },
+      "options": [
+        { "value": 0, "label": "当前编队 (0)" },
+        { "value": 1, "label": "第一编队 (1)" },
+        { "value": 2, "label": "第二编队 (2)" },
+        { "value": 3, "label": "第三编队 (3)" },
+        { "value": 4, "label": "第四编队 (4)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "add_trust",
+      "label": "空余栏位按信赖升序自动填充",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "formation": [true] },
+      "risk": "low"
+    },
+    {
+      "key": "ignore_requirements",
+      "label": "忽视作业干员练度要求",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "formation": [true] },
+      "risk": "low"
+    },
+    {
+      "key": "support_unit_usage",
+      "label": "助战干员使用模式",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "visibleWhen": { "formation": [true] },
+      "options": [
+        { "value": 0, "label": "不使用助战 (0)" },
+        { "value": 1, "label": "仅缺 1 名干员时借助战补齐 (1)" },
+        { "value": 2, "label": "补齐缺失，否则借指定助战 (2)" },
+        { "value": 3, "label": "补齐缺失，否则借随机助战 (3)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "support_unit_name",
+      "label": "指定助战干员名",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "formation": [true], "support_unit_usage": [2] },
+      "placeholder": "如 维什戴尔、艾雅法拉",
+      "risk": "low"
+    }
+  ]
+}

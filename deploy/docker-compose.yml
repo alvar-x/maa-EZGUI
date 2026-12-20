@@ -1,0 +1,46 @@
+services:
+  redroid:
+    # For native ARM64 use redroid/redroid:13.0.0-latest and remove the x86 ABI overrides below.
+    image: ${REDROID_IMAGE:-erstt/redroid:13.0.0_ndk_ChromeOS}
+    container_name: redroid
+    privileged: true
+    restart: "no" # maa-ezgui starts the device on demand.
+    ports: ["${REDROID_ADB_BIND:-127.0.0.1}:5555:5555"]
+    volumes:
+      - ${REDROID_DATA_DIR:-./data}:/data
+      # Without a GPU remove this mount and set REDROID_GPU_MODE=guest.
+      - /dev/dri:/dev/dri
+      - /dev/binderfs/binder:/dev/binder
+      - /dev/binderfs/hwbinder:/dev/hwbinder
+      - /dev/binderfs/vndbinder:/dev/vndbinder
+    command:
+      - androidboot.redroid_width=1280
+      - androidboot.redroid_height=720
+      - androidboot.redroid_dpi=240
+      - androidboot.redroid_fps=30
+      - androidboot.redroid_gpu_mode=${REDROID_GPU_MODE:-host}
+      - androidboot.use_memfd=1
+      - androidboot.redroid_net_ndns=2
+      - androidboot.redroid_net_dns1=${REDROID_DNS1:-223.5.5.5}
+      - androidboot.redroid_net_dns2=${REDROID_DNS2:-119.29.29.29}
+      - ro.product.cpu.abilist=x86_64,x86,arm64-v8a
+      - ro.product.cpu.abilist64=x86_64,arm64-v8a
+      - ro.product.cpu.abilist32=x86
+      - ro.build.fingerprint=samsung/p3sxxx/p3s:13/TP1A.220624.014/G998BXXU5EWCA:user/release-keys
+      - ro.product.brand=samsung
+      - ro.product.manufacturer=samsung
+      - ro.product.model=SM-G998B
+      - ro.product.name=p3sxxx
+      - ro.product.device=p3s
+      - ro.secure=1
+
+  ws-scrcpy:
+    image: ${WS_SCRCPY_IMAGE:-maa-ezgui-ws-scrcpy:1.19-ws8}
+    build:
+      context: .
+      dockerfile: Dockerfile.ws-scrcpy
+    container_name: ws-scrcpy
+    profiles: ["web"]
+    restart: "no"
+    ports: ["${WS_SCRCPY_BIND:-127.0.0.1}:8000:8000"]
+    depends_on: [redroid]

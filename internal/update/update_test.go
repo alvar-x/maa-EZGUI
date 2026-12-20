@@ -1,0 +1,839 @@
+package update
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/maa-ezgui/maa-ezgui/internal/device"
+	"github.com/maa-ezgui/maa-ezgui/internal/store"
+	"github.com/maa-ezgui/maa-ezgui/internal/task"
+)
+
+type testSlot struct{ busy bool }
+
+func (s *testSlot) AcquireUpdateSlot(context.Context, string) (func(), error) {
+	if s.busy {
+		return nil, store.ErrConflict
+	}
+	return func() {}, nil
+}
+func fixture(t *testing.T) (*Manager, *SimUpdateSource, *time.Time) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	reg, err := task.LoadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := task.NewService(st, reg, task.NewCompiler(reg))
+	if err := svc.SeedDefaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	source := &SimUpdateSource{}
+	m := New(Config{DataDir: t.TempDir(), Store: st, Tasks: svc, Coordinator: &testSlot{}, Source: source, Device: device.NewSimAdapter(device.SimConfig{}), Now: func() time.Time { return now }})
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return m, source, &now
+}
+func TestDelayedActivationRollbackRetention(t *testing.T) {
+	m, source, now := fixture(t)
+	ctx := t.Context()
+	m.Tick(ctx)
+	v, err := m.Status(ctx)
+	if err != nil || v.MAA.Status != "observing" || v.APK.Status != "observing" || v.MAA.Candidate.EligibleAt-v.MAA.Candidate.FirstSeenAt != 3600000 {
+		t.Fatal(v, err)
+	}
+	*now = now.Add(59 * time.Minute)
+	m.Tick(ctx)
+	if files, err := os.ReadDir(filepath.Join(m.DataDir, "apk-staging")); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+	*now = now.Add(time.Minute)
+	m.Tick(ctx)
+	v, err = m.Status(ctx)
+	if err != nil || v.MAA.Status != "active" || v.APK.Status != "active" || v.APK.InstalledVersionCode != 2 {
+		t.Fatalf("%+v %v", v, err)
+	}
+	for _, version := range []string{"v2", "v3"} {
+		*now = now.Add(time.Hour)
+		source.Version = version
+		if err := m.Check(ctx, "maa"); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Apply(ctx, "maa", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files, err := os.ReadDir(filepath.Join(m.root(), "releases")); err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+	if err := m.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(2 * time.Hour)
+	m.Tick(ctx)
+	v, err = m.Status(ctx)
+	if err != nil || v.MAA.CurrentVersion != "v2" || v.MAA.Status != "rolled_back" || len(v.MAA.SkippedVersions) != 1 {
+		t.Fatal(v, err)
+	}
+}
+func TestAPKRedirectAndCleanup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "http://127.0.0.1/secret", 302) }))
+	defer server.Close()
+	for _, u := range []string{server.URL, "https://pkg.biligame.com.fake.invalid/", "http://pkg.biligame.com/", "https://127.0.0.1/"} {
+		if _, err := openAPK(t.Context(), u, server.URL); err == nil {
+			t.Fatal(u)
+		}
+	}
+	m, _, _ := fixture(t)
+	m.Coordinator = &testSlot{busy: true}
+	if err := m.Apply(t.Context(), "apk", true); !errors.Is(err, store.ErrConflict) {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(filepath.Join(m.DataDir, "apk-staging")); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestBusyMAAStagesAndDisabledAutoWaits(t *testing.T) {
+	m, _, now := fixture(t)
+	ctx := t.Context()
+	busy := &testSlot{busy: true}
+	m.Coordinator = busy
+	if err := m.Apply(ctx, "maa", true); !errors.Is(err, store.ErrConflict) {
+		t.Fatal(err)
+	}
+	status, err := m.Status(ctx)
+	if err != nil || status.MAA.Status != "ready" || status.MAA.CurrentVersion != "system" {
+		t.Fatal(status, err)
+	}
+	busy.busy = false
+	if err := m.Store.SetSetting(ctx, "panel.settings", `{"maaAutoUpdate":false,"apkAutoUpdate":false}`); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(2 * time.Hour)
+	m.Tick(ctx)
+	if id, err := m.current(); err != nil || id != "system" {
+		t.Fatal(id, err)
+	}
+	if err := m.Apply(ctx, "maa", true); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := m.current(); err != nil || id != status.MAA.Candidate.ID {
+		t.Fatal(id, err)
+	}
+}
+func TestStartupClearsTemporaryFiles(t *testing.T) {
+	m, _, _ := fixture(t)
+	for _, name := range []string{"maa/current.new", "maa/staging/broken", "apk-staging/broken.part", "apk-staging/broken.apk"} {
+		if err := os.WriteFile(filepath.Join(m.DataDir, name), []byte("stale"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"maa/current.new", "maa/staging/broken", "apk-staging/broken.part", "apk-staging/broken.apk"} {
+		if _, err := os.Stat(filepath.Join(m.DataDir, name)); !os.IsNotExist(err) {
+			t.Fatal(name, err)
+		}
+	}
+}
+
+func TestValidBundleRejectsIntermediateSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "maa"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"data/lib", "data/resource", "cache"} {
+		if err := os.MkdirAll(filepath.Join(dir, p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if validBundle(dir) {
+		t.Fatal("validBundle must reject symlinked intermediate bin/ directory")
+	}
+}
+
+type manifestSource struct {
+	*SimUpdateSource
+	url string
+}
+
+func (s manifestSource) Discover(ctx context.Context, kind string) (Manifest, error) {
+	v, err := s.SimUpdateSource.Discover(ctx, kind)
+	v.URL = s.url
+	return v, err
+}
+
+func TestCheckRejectsInvalidManifestURL(t *testing.T) {
+	m, sim, _ := fixture(t)
+	for _, raw := range []string{"", "http://[::1", "https:///archive", "file:///tmp/archive", "ftp://example.org/archive"} {
+		m.Source = manifestSource{sim, raw}
+		if err := m.Check(t.Context(), "maa"); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	if _, err := m.Store.LatestUpdate(t.Context(), "maa"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bad manifest was staged: %v", err)
+	}
+}
+
+func TestCustomManifestOptIn(t *testing.T) {
+	for _, kind := range []string{"maa", "apk"} {
+		for _, source := range []Source{
+			HTTPSource{},
+			OfficialSource{HTTPSource: HTTPSource{MAAURL: "http://localhost/custom", APKURL: "http://localhost/custom"}},
+		} {
+			if _, err := source.Discover(t.Context(), kind); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+				t.Fatalf("%T %s: custom manifest validation was bypassed: %v", source, kind, err)
+			}
+		}
+	}
+}
+
+func TestBilibiliDiscoveryAndInstall(t *testing.T) {
+	m, sim, _ := fixture(t)
+	ctx := t.Context()
+	sim.VersionCode = 220
+	payload := sim.payload("apk")
+	digest := fmt.Sprintf("%x", md5.Sum(payload))
+	const apkPath = "/games/mrfz_2.8.01_24_20261124_111602_79cf6.apk"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/game/detail/gameinfo?game_base_id=101772":
+			fmt.Fprintf(w, `{"code":0,"data":{"title":"明日方舟","android_pkg_name":%q,"android_pkg_ver":220,"android_download_link":%q,"android_pkg_size":%d,"android_sign":%q}}`,
+				PackageName, "http://"+r.Host+apkPath, len(payload), strings.ToUpper(digest))
+		case apkPath:
+			w.Write(payload)
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	// Neither environment nor panel proxies should see Bilibili requests.
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	if err := m.Store.SetSetting(ctx, "panel.settings", `{"updateProxyUrl":"http://127.0.0.1:1"}`); err != nil {
+		t.Fatal(err)
+	}
+	m.Source = OfficialSource{Store: m.Store, testOrigin: server.URL}
+	if err := m.Check(ctx, "apk"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.Status(ctx)
+	if err != nil || s.APK.Status != "observing" || s.APK.InstalledVersionCode != 1 || s.APK.Candidate.IdentityHash != "md5:"+digest {
+		t.Fatal(s, err)
+	}
+	var v Manifest
+	if err := json.Unmarshal([]byte(s.APK.Candidate.Manifest), &v); err != nil || v.Version != "2.8.01" || v.VersionCode != 220 || v.URL != server.URL+apkPath || v.MD5 != digest || v.SHA256 != "" {
+		t.Fatal(v, err)
+	}
+	for _, change := range []func(*Manifest){
+		func(x *Manifest) { x.MD5 = strings.Repeat("0", 32) },
+		func(x *Manifest) { x.Size-- },
+		func(x *Manifest) { x.Size++ },
+		func(x *Manifest) { x.SHA256 = strings.Repeat("0", 64) },
+		func(x *Manifest) { x.SHA256 = "invalid" },
+	} {
+		bad := v
+		change(&bad)
+		if err := m.download(ctx, "apk", bad, filepath.Join(t.TempDir(), "test")); err == nil {
+			t.Errorf("accepted invalid digest/size: %+v", bad)
+		}
+	}
+	if err := m.Apply(ctx, "apk", true); err != nil {
+		t.Fatal(err)
+	}
+	s, err = m.Status(ctx)
+	if err != nil || s.APK.Status != "active" || s.APK.InstalledVersionCode != 220 {
+		t.Fatal(s, err)
+	}
+}
+
+type probeInstaller struct {
+	APKInstaller
+	code int64
+	err  error
+}
+
+func (i *probeInstaller) Installed(ctx context.Context) (int64, string, error) {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+		return 0, "", errors.New("missing short probe timeout")
+	}
+	return i.code, fmt.Sprintf("installed-%d", i.code), i.err
+}
+
+func TestAPKCheckInstalledAndOffline(t *testing.T) {
+	m, _, _ := fixture(t)
+	ctx := t.Context()
+	probe := &probeInstaller{err: errors.New("offline")}
+	m.Installer = probe
+	for _, code := range []int64{0, 2, 3, 1} {
+		if code > 0 {
+			probe.err = nil
+		}
+		probe.code = code
+		if err := m.Check(ctx, "apk"); err != nil {
+			t.Fatal(err)
+		}
+		s, err := m.Status(ctx)
+		want := "observing"
+		if code >= 2 {
+			want = "active"
+		}
+		if err != nil || s.APK.Status != want || s.APK.InstalledVersionCode != code || code > 0 && s.APK.InstalledVersionName != fmt.Sprintf("installed-%d", code) {
+			t.Fatal(s, err)
+		}
+	}
+}
+
+func TestBilibiliMetadataValidation(t *testing.T) {
+	const good = `{"code":0,"data":{"android_pkg_name":"com.hypergryph.arknights.bilibili","android_pkg_ver":220,"android_download_link":"https://pkg.biligame.com/app.apk","android_pkg_size":2025417108,"android_sign":"cedc7ac14840d6c6f38569007835048f"}}`
+	for _, tc := range []struct{ from, to string }{
+		{"", ""}, {"code\":0", "code\":-1"}, {PackageName, "other"}, {":220", ":0"}, {"2025417108", "8589934593"}, {"2025417108", "0"},
+		{"cedc", "xx00"}, {"pkg.biligame.com", "pkg.biligame.com.evil.invalid"}, {"https://", "http://"}, {"pkg.biligame.com", "127.0.0.1"},
+	} {
+		body := strings.Replace(good, tc.from, tc.to, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+		v, err := (OfficialSource{testOrigin: server.URL}).Discover(t.Context(), "apk")
+		server.Close()
+		if tc.from == "" {
+			if err != nil || v.Version != "v220" {
+				t.Fatal(v, err)
+			}
+		} else if err == nil {
+			t.Errorf("accepted %s", body)
+		}
+	}
+}
+
+func releaseJSON(tag, digest string) string {
+	name := "MAA-" + tag + "-linux-" + linuxArch() + ".tar.gz"
+	return fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"other.tar.gz"},{"name":%q,"size":7,"browser_download_url":%q,"digest":%q}]}`,
+		tag, name, "https://github.com/MaaAssistantArknights/MaaAssistantArknights/releases/download/"+tag+"/"+name, digest)
+}
+
+func TestOfficialMAADiscovery(t *testing.T) {
+	ctx := t.Context()
+	const tag = "v6.23.4"
+	good := releaseJSON(tag, "")
+	for _, body := range []string{good,
+		strings.Replace(good, "https://github.com", "http://github.com", 1),
+		strings.Replace(good, "github.com", "github.com.evil.invalid", 1),
+		strings.Replace(good, "-linux-", "-windows-", 1),
+		strings.Replace(good, `"size":7`, `"size":0`, 1),
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+		source := OfficialSource{testOrigin: server.URL}
+		v, err := source.Discover(ctx, "maa")
+		if body == good {
+			want := fmt.Sprintf("%x", sha256.Sum256([]byte("maa-official:"+tag+":"+linuxArch()+":"+v.URL)))
+			if err != nil || v.SHA256 != want || v.Version != tag || v.Mode != officialCLI || v.Size != 7 {
+				t.Fatal(v, err)
+			}
+			m, _, _ := fixture(t)
+			m.Source = source
+			m.SystemBinary = filepath.Join(t.TempDir(), "maa")
+			if initial, err := m.Status(ctx); err != nil || initial.MAA.CurrentVersion != "system" {
+				t.Fatal(initial, err)
+			}
+			// An explicit check must refresh even a recently cached fallback.
+			if err := os.WriteFile(m.SystemBinary, []byte("#!/bin/sh\nset -eu\ntest \"$*\" = version\necho 'maa-cli v0.7.8'\necho 'MaaCore v6.23.4'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Check(ctx, "maa"); err != nil {
+				t.Fatal(err)
+			}
+			s, err := m.Status(ctx)
+			if err != nil || s.MAA.CurrentVersion != tag || s.MAA.Status != "active" || s.MAA.CanRollback {
+				t.Fatal(s, err)
+			}
+			if err := m.Apply(ctx, "maa", true); err != nil {
+				t.Fatal(err)
+			}
+			if id, err := m.current(); err != nil || id != "system" {
+				t.Fatal(id, err)
+			}
+		} else if err == nil {
+			t.Errorf("accepted %s", body)
+		}
+		server.Close()
+	}
+}
+
+func TestOfficialMAAStageAndRollback(t *testing.T) {
+	m, _, _ := fixture(t)
+	ctx := t.Context()
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("archive")))
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.String() != "http://release.test/repos/MaaAssistantArknights/MaaAssistantArknights/releases/latest" {
+			t.Errorf("unexpected proxy request: %s", r.URL)
+		}
+		io.WriteString(w, releaseJSON("v6.24.0", digest))
+	}))
+	defer proxy.Close()
+	m.Source = OfficialSource{Store: m.Store, testOrigin: "http://release.test"}
+	if err := m.Store.SetSetting(ctx, "panel.settings", fmt.Sprintf(`{"updateProxyUrl":%q}`, proxy.URL)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	m.SystemBinary = filepath.Join(t.TempDir(), "system-maa")
+	const cli = `#!/bin/sh
+set -eu
+case "$*" in
+  version)
+    echo 'maa-cli v0.7.8'
+    if test "$MAA_DATA_DIR" = "@SYSTEM_DATA@"; then
+      test -w "$PWD"
+      echo 'MaaCore v6.23.4'
+    else
+      test -f "$MAA_DATA_DIR/lib/core"
+      echo 'MaaCore v6.24.0'
+    fi
+    exit 0 ;;
+  "--batch run "*)
+    test "$6" = "--dry-run"
+    test -s "$3"
+    test -f "$MAA_DATA_DIR/lib/core"
+    grep -q 'auto_update = false' "$MAA_CONFIG_DIR/cli.toml"
+    grep -q 'http://127.0.0.1:' "$MAA_CONFIG_DIR/cli.toml"
+    test -s "$MAA_CACHE_DIR/StageActivityV2.json"
+    echo dry-run >> "$MAA_DATA_DIR/checks"
+    exit 0 ;;
+esac
+test "$0" = "$PWD/bin/maa"
+test "$HTTP_PROXY" = "@PROXY@"
+test "$HTTPS_PROXY" = "$HTTP_PROXY"
+test "$MAA_DATA_DIR" = "$PWD/data"
+test "$MAA_CONFIG_DIR" = "$PWD/config"
+test "$MAA_CACHE_DIR" = "$PWD/cache"
+test "$MAA_STATE_DIR" = "$PWD/state"
+test -d config && test -d state && test -d cache && test -d data
+case "$*" in
+  "--batch install stable --test-time 0")
+    mkdir -p data/lib data/resource
+    echo core > data/lib/core
+    echo '{}' > data/resource/tasks.json
+    printf 'archive' > cache/MAA-v6.24.0-linux-@ARCH@.tar.gz ;;
+  "--batch hot-update")
+    test -s data/lib/core
+    echo '{}' > cache/StageActivityV2.json
+    for lang in '' platform_diff/iOS/resource/ global/YoStarEN/resource/ global/YoStarJP/resource/ global/YoStarKR/resource/ global/txwy/resource/; do
+      mkdir -p "cache/resource/${lang}tasks"
+      echo '{}' > "cache/resource/${lang}tasks/tasks.json"
+    done ;;
+  *) exit 1 ;;
+esac
+`
+	script := strings.NewReplacer("@SYSTEM_DATA@", filepath.Join(os.Getenv("XDG_DATA_HOME"), "maa"), "@PROXY@", proxy.URL, "@ARCH@", linuxArch()).Replace(cli)
+	writeCLI := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(m.SystemBinary, []byte(s), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCLI(script)
+	if err := m.Check(ctx, "maa"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := m.Status(ctx)
+	if err != nil || status.MAA.CurrentVersion != "v6.23.4" || status.MAA.Status != "observing" || status.MAA.Candidate.IdentityHash != digest {
+		t.Fatal(status, err)
+	}
+	id := status.MAA.Candidate.ID
+	staged := filepath.Join(m.root(), "staging", id)
+	for _, tc := range []struct{ before, after, problem string }{
+		{"printf 'archive' > cache/", "printf 'archive' > cache/other-", "SHA-256"},
+		{"printf 'archive'", "printf 'corrupt'", "SHA-256"},
+		{"MaaCore v6.24.0", "MaaCore v6.25.0", "版本不匹配"},
+		{"global/txwy/resource/", "", "txwy"},
+		{"echo dry-run", "exit 1; echo dry-run", "预检失败"},
+	} {
+		writeCLI(strings.Replace(script, tc.before, tc.after, 1))
+		if err := m.Apply(ctx, "maa", true); err == nil || !strings.Contains(err.Error(), tc.problem) {
+			t.Fatalf("expected %s, got %v", tc.problem, err)
+		}
+		if _, err := os.Stat(staged); !os.IsNotExist(err) {
+			t.Fatal("failed stage not removed", err)
+		}
+		if active, err := m.current(); err != nil || active != "system" {
+			t.Fatal(active, err)
+		}
+	}
+	writeCLI(script)
+	slot := &testSlot{busy: true}
+	m.Coordinator = slot
+	if err := m.Apply(ctx, "maa", true); !errors.Is(err, store.ErrConflict) {
+		t.Fatal(err)
+	}
+	if !validBundle(staged) {
+		t.Fatal("invalid staged bundle")
+	}
+	if active, err := m.current(); err != nil || active != "system" {
+		t.Fatal(active, err)
+	}
+	tasks, err := m.Store.ListSingleTasks(ctx, false)
+	if err != nil || len(tasks) == 0 {
+		t.Fatal(tasks, err)
+	}
+	checks, err := os.ReadFile(filepath.Join(staged, "data/checks"))
+	if err != nil || strings.Count(string(checks), "dry-run") != len(tasks) {
+		t.Fatal(string(checks), err)
+	}
+	for _, name := range []string{"config", "state", "cache/MAA-v6.24.0-linux-" + linuxArch() + ".tar.gz"} {
+		if _, err := os.Stat(filepath.Join(staged, name)); !os.IsNotExist(err) {
+			t.Fatal("stale installer files", name, err)
+		}
+	}
+	slot.busy = false
+	if err := m.Apply(ctx, "maa", true); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(m.root(), "current")
+	if target, err := os.Readlink(link); err != nil || target != "releases/"+id {
+		t.Fatal(target, err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(link, "manifest.json"))
+	if err != nil || string(manifest) != `{"source":"official_cli","version":"v6.24.0"}` {
+		t.Fatal(string(manifest), err)
+	}
+	status, err = m.Status(ctx)
+	if err != nil || status.MAA.CurrentVersion != "v6.24.0" || status.MAA.PreviousVersion != "v6.23.4" || !status.MAA.CanRollback {
+		t.Fatal(status, err)
+	}
+	if err := m.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Check(ctx, "maa"); err != nil {
+		t.Fatal(err)
+	}
+	status, err = m.Status(ctx)
+	if err != nil || status.MAA.Status != "rolled_back" || status.MAA.CurrentVersion != "v6.23.4" || status.MAA.CanRollback {
+		t.Fatal(status, err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatal("current link still exists", err)
+	}
+}
+
+type capturePublisher struct {
+	mu     chan struct{}
+	events []UpdateStatusSnapshot
+}
+
+func (p *capturePublisher) Publish(eventType string, payload any) {
+	if eventType != "update.status_changed" {
+		return
+	}
+	snap, ok := payload.(UpdateStatusSnapshot)
+	if !ok {
+		return
+	}
+	p.mu <- struct{}{}
+	p.events = append(p.events, snap)
+	<-p.mu
+}
+
+func TestDownloadAndOfficialCacheProgress(t *testing.T) {
+	ctx := t.Context()
+	m, _, _ := fixture(t)
+	pub := &capturePublisher{mu: make(chan struct{}, 1)}
+	m.Publisher = pub
+
+	// 1. Go streaming download emits progress snapshots and clears after apply completes.
+	if err := m.Check(ctx, "apk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Apply(ctx, "apk", true); err != nil {
+		t.Fatal(err)
+	}
+	pub.mu <- struct{}{}
+	events := append([]UpdateStatusSnapshot(nil), pub.events...)
+	<-pub.mu
+	var sawDownloading bool
+	for _, ev := range events {
+		if ev.APK.Progress != nil && ev.APK.Progress.Phase == "downloading" && ev.APK.Progress.TotalBytes > 0 {
+			sawDownloading = true
+			if ev.APK.Progress.Percent < 0 || ev.APK.Progress.Percent > 100 {
+				t.Fatalf("invalid percent: %+v", ev.APK.Progress)
+			}
+		}
+	}
+	if !sawDownloading {
+		t.Fatalf("expected downloading progress event for APK, saw %d events", len(events))
+	}
+	if st, err := m.Status(ctx); err != nil || st.APK.Progress != nil {
+		t.Fatalf("expected progress cleared after apply, got %+v err=%v", st.APK.Progress, err)
+	}
+
+	// 2. Official CLI cache watcher ignores manifest metadata, tracks .partial size, and transitions to extracting.
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cacheDir, "core-manifest-stable.json"), make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if sz, complete := measureOfficialCacheDownload(cacheDir, "v6.23.5"); sz != 0 || complete {
+		t.Fatalf("expected 0/false with only manifest file, got %d/%v", sz, complete)
+	}
+	base := "MAA-v6.23.5-linux-" + linuxArch() + ".tar.gz"
+	partial := filepath.Join(cacheDir, base+".partial")
+	if err := os.WriteFile(partial, make([]byte, 500), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if sz, complete := measureOfficialCacheDownload(cacheDir, "v6.23.5"); sz != 500 || complete {
+		t.Fatalf("expected 500/false for partial, got %d/%v", sz, complete)
+	}
+
+	watchCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.watchOfficialCacheProgress(watchCtx, cacheDir, "v6.23.5", 1000, 15*time.Millisecond, 0, nil)
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if p := m.getProgress("maa"); p != nil && p.DownloadedBytes == 500 && p.Percent == 50 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p := m.getProgress("maa"); p == nil || p.DownloadedBytes != 500 || p.Phase != "downloading" {
+		cancel()
+		<-done
+		t.Fatalf("expected 500B downloading progress, got %+v", p)
+	}
+
+	if err := os.Rename(partial, filepath.Join(cacheDir, base)); err != nil {
+		cancel()
+		<-done
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if p := m.getProgress("maa"); p != nil && p.Phase == "extracting" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p := m.getProgress("maa"); p == nil || p.Phase != "extracting" || p.Percent != 100 {
+		cancel()
+		<-done
+		t.Fatalf("expected extracting phase at 100%%, got %+v", p)
+	}
+	cancel()
+	<-done
+}
+
+func TestOfficialMAADiscoveryPrefersMAAAPIAndFallsBackToGitHub(t *testing.T) {
+	ctx := t.Context()
+	const tag = "v6.23.5"
+	maaHits, ghHits := 0, 0
+	failMAA := false
+
+	maaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		maaHits++
+		if r.URL.Path != officialMAAManifestPath {
+			http.NotFound(w, r)
+			return
+		}
+		if failMAA {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprintf(w, `{"version":%q,"details":%s}`, tag, releaseJSON(tag, ""))
+	}))
+	defer maaServer.Close()
+
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ghHits++
+		if r.URL.Path != officialGitHubReleasePath {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, releaseJSON("v6.23.6", ""))
+	}))
+	defer ghServer.Close()
+
+	src := OfficialSource{testMAAOrigin: maaServer.URL, testOrigin: ghServer.URL}
+
+	// 1. Primary api.maa.plus succeeds without calling GitHub.
+	v, err := src.Discover(ctx, "maa")
+	if err != nil || v.Version != tag || maaHits != 1 || ghHits != 0 {
+		t.Fatalf("expected api.maa.plus primary hit, got v=%+v err=%v maaHits=%d ghHits=%d", v, err, maaHits, ghHits)
+	}
+
+	if err := verifyCLIArchive(t.TempDir(), v); err != nil {
+		t.Fatalf("digest-less api.maa.plus release without retained archive: %v", err)
+	}
+
+	// 2. When api.maa.plus fails, seamlessly falls back to GitHub Releases API.
+	failMAA = true
+	v, err = src.Discover(ctx, "maa")
+	if err != nil || v.Version != "v6.23.6" || maaHits != 2 || ghHits != 1 {
+		t.Fatalf("expected GitHub fallback, got v=%+v err=%v maaHits=%d ghHits=%d", v, err, maaHits, ghHits)
+	}
+}
+
+func TestOfficialDownloadStallTimeoutAndPartialResumeAcrossReconcile(t *testing.T) {
+	ctx := t.Context()
+	m, _, _ := fixture(t)
+	const version = "v6.23.5"
+	full, partial := officialArchiveNames(version)
+
+	// Record a pending MAA candidate and simulate an interrupted staging partial before Reconcile.
+	c := store.UpdateCandidate{
+		ID:           "upd-resume-test",
+		Kind:         "maa",
+		Version:      version,
+		IdentityHash: "sha256:resume",
+		Manifest:     `{"version":"v6.23.5"}`,
+		Status:       "downloading",
+		UpdatedAt:    time.Now().UnixMilli(),
+	}
+	if err := m.Store.SaveUpdate(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	oldCache := filepath.Join(m.root(), "staging", c.ID, "cache")
+	if err := os.MkdirAll(oldCache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldCache, partial), make([]byte, 600), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reconcile rescues the .partial into download-cache even though staging/ is wiped.
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(m.downloadCacheDir(), partial)); err != nil {
+		t.Fatalf("expected rescued partial in download-cache, got %v", err)
+	}
+
+	// Restoring into a fresh staging cache preserves the 600B partial and initializes progress at 60%.
+	nextCache := t.TempDir()
+	m.restoreOfficialDownloadCache(nextCache, version)
+	if info, err := os.Stat(filepath.Join(nextCache, partial)); err != nil || info.Size() != 600 {
+		t.Fatalf("expected restored 600B partial, got info=%v err=%v", info, err)
+	}
+
+	// Stall watcher fires onStall when no growth happens within stallTimeout.
+	stalled := make(chan struct{}, 1)
+	watchCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.watchOfficialCacheProgress(watchCtx, nextCache, version, 1000, 15*time.Millisecond, 60*time.Millisecond, func() {
+			select {
+			case stalled <- struct{}{}:
+			default:
+			}
+			cancel()
+		})
+	}()
+	select {
+	case <-stalled:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("expected stall callback to fire")
+	}
+	<-done
+	if p := m.getProgress("maa"); p == nil || p.DownloadedBytes != 600 || p.Percent != 60 {
+		t.Fatalf("expected resumed initial progress 60%% (600B), got %+v", p)
+	}
+
+	// Saving back preserves the partial; once candidate becomes active, Reconcile clears download-cache.
+	m.saveOfficialDownloadCache(nextCache, version)
+	if _, err := os.Stat(filepath.Join(m.downloadCacheDir(), partial)); err != nil {
+		t.Fatalf("expected saved partial in download-cache, got %v", err)
+	}
+	_ = full
+	c.Status = "active"
+	if err := m.Store.SaveUpdate(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(m.downloadCacheDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected download-cache removed once active, err=%v", err)
+	}
+}
+
+func TestDismissUpdateHistory(t *testing.T) {
+	ctx := t.Context()
+	m, _, _ := fixture(t)
+	now := time.Now().UnixMilli()
+	failed := store.UpdateCandidate{
+		ID:           "upd-failed-1",
+		Kind:         "maa",
+		Version:      "v6.23.5",
+		IdentityHash: "sha256:fail1",
+		Manifest:     `{"version":"v6.23.5"}`,
+		Status:       "failed",
+		Error:        "network timeout",
+		UpdatedAt:    now,
+	}
+	active := store.UpdateCandidate{
+		ID:           "upd-active-1",
+		Kind:         "apk",
+		Version:      "2.8.01",
+		IdentityHash: "md5:ok1",
+		Manifest:     `{"version":"2.8.01"}`,
+		Status:       "active",
+		UpdatedAt:    now + 1000,
+	}
+	if err := m.Store.SaveUpdate(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Store.SaveUpdate(ctx, active); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DismissHistory(ctx, failed.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, err := m.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.History) != 1 || st.History[0].ID != active.ID {
+		t.Fatalf("expected only active item remaining, got %+v", st.History)
+	}
+	// If the same candidate later transitions with a newer UpdatedAt, it becomes visible again.
+	failed.Status = "active"
+	failed.Error = ""
+	failed.UpdatedAt = now + 5000
+	if err := m.Store.SaveUpdate(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	st, err = m.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.History) != 2 {
+		t.Fatalf("expected re-updated candidate to reappear in history, got %+v", st.History)
+	}
+}

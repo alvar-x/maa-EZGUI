@@ -1,0 +1,30 @@
+{
+  "id": "CloseDown",
+  "version": 2,
+  "label": "关闭游戏",
+  "description": "任务完成后退出明日方舟游戏客户端（留空客户端类型时自动沿用开始唤醒的区服设置）",
+  "executor": "maa",
+  "maaType": "CloseDown",
+  "retrySafety": "safe",
+  "defaultEnabled": true,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "client_type",
+      "label": "客户端类型（默认自动沿用）",
+      "type": "select",
+      "default": "",
+      "omitIfEmpty": true,
+      "options": [
+        { "value": "", "label": "自动沿用当前任务区服" },
+        { "value": "Bilibili", "label": "Bilibili 服" },
+        { "value": "Official", "label": "官服 (Official)" },
+        { "value": "txwy", "label": "繁中服 (txwy)" },
+        { "value": "YoStarEN", "label": "国际服 (EN)" },
+        { "value": "YoStarJP", "label": "日服 (JP)" },
+        { "value": "YoStarKR", "label": "韩服 (KR)" }
+      ],
+      "risk": "low"
+    }
+  ]
+}

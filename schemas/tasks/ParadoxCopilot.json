@@ -1,0 +1,30 @@
+{
+  "id": "ParadoxCopilot",
+  "version": 1,
+  "label": "悖论模拟",
+  "description": "自动执行单个或多个悖论模拟作业 JSON（单个路径与批量列表二选一）",
+  "executor": "maa",
+  "maaType": "ParadoxCopilot",
+  "retrySafety": "conditional",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "filename",
+      "label": "单个作业 JSON 路径（与下方列表二选一）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "placeholder": "如 paradox/exusiai.json",
+      "risk": "low"
+    },
+    {
+      "key": "list",
+      "label": "批量作业 JSON 路径列表（可选）",
+      "type": "tags",
+      "default": [],
+      "omitIfEmpty": true,
+      "risk": "low"
+    }
+  ]
+}

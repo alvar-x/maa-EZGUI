@@ -1,0 +1,111 @@
+{
+  "id": "Recruit",
+  "version": 3,
+  "label": "自动公招",
+  "description": "自动刷新并选择公开招募词条，支持首选 3 星词条、多词条策略、加急上限、跳过 1 星小车与掉率上报",
+  "executor": "maa",
+  "maaType": "Recruit",
+  "retrySafety": "conditional",
+  "defaultEnabled": true,
+  "riskLevel": "low",
+  "fields": [
+    { "key": "times", "label": "每次执行时最大招募次数（0 为仅计算）", "type": "integer", "default": 4, "min": 0, "max": 99, "risk": "low" },
+    { "key": "refresh", "label": "无高星词条时自动刷新", "type": "boolean", "default": true, "risk": "low" },
+    {
+      "key": "select",
+      "label": "自动点选星级",
+      "type": "multiselect",
+      "itemType": "integer",
+      "default": [4, 5],
+      "options": [
+        { "value": 3, "label": "3 星" },
+        { "value": 4, "label": "4 星" },
+        { "value": 5, "label": "5 星" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "confirm",
+      "label": "自动确认招募星级",
+      "type": "multiselect",
+      "itemType": "integer",
+      "default": [3, 4],
+      "options": [
+        { "value": 3, "label": "自动确认 3 星" },
+        { "value": 4, "label": "自动确认 4 星" },
+        { "value": 5, "label": "自动确认 5 星" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "first_tags",
+      "label": "3 星首选词条（可选）",
+      "type": "tags",
+      "default": [],
+      "omitIfEmpty": true,
+      "risk": "low"
+    },
+    {
+      "key": "extra_tags_mode",
+      "label": "多词条选择策略",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "options": [
+        { "value": 0, "label": "默认行为 (0)" },
+        { "value": 1, "label": "选 3 个词条，即使可能冲突 (1)" },
+        { "value": 2, "label": "尽量同时选更多高星组合 (2)" }
+      ],
+      "risk": "low"
+    },
+    { "key": "expedite", "label": "自动使用加急许可*", "type": "boolean", "default": false, "risk": "high" },
+    {
+      "key": "expedite_times",
+      "label": "最大加急次数（0 为不限）",
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 99,
+      "omitIfZero": true,
+      "visibleWhen": { "expedite": [true] },
+      "risk": "high"
+    },
+    { "key": "set_time", "label": "仅设时长模式（招募次数=0 时生效）", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "skip_robot", "label": "遇到 1 星小车跳过", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "report_to_penguin", "label": "汇报至企鹅物流", "type": "boolean", "default": false, "risk": "low" },
+    {
+      "key": "penguin_id",
+      "label": "企鹅物流 ID（留空匿名）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "report_to_penguin": [true] },
+      "placeholder": "企鹅物流汇报 ID",
+      "risk": "low"
+    },
+    { "key": "report_to_yituliu", "label": "汇报至明日方舟一图流", "type": "boolean", "default": false, "risk": "low" },
+    {
+      "key": "yituliu_id",
+      "label": "一图流 ID（留空匿名）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "report_to_yituliu": [true] },
+      "placeholder": "一图流汇报 ID",
+      "risk": "low"
+    },
+    {
+      "key": "server",
+      "label": "数据上报服务器",
+      "type": "select",
+      "default": "CN",
+      "options": [
+        { "value": "CN", "label": "国服 (CN)" },
+        { "value": "US", "label": "国际服 (US)" },
+        { "value": "JP", "label": "日服 (JP)" },
+        { "value": "KR", "label": "韩服 (KR)" }
+      ],
+      "risk": "low"
+    }
+  ]
+}

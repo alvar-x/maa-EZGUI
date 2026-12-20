@@ -1,0 +1,20 @@
+{
+  "id": "Custom",
+  "version": 1,
+  "label": "自定义任务",
+  "description": "按任务名执行 MaaCore 内部子任务或活动小游戏入口（如 MiniGame@PixelPaint@Begin、MiniGame@AutoRaisePotential@Begin）",
+  "executor": "maa",
+  "maaType": "Custom",
+  "retrySafety": "conditional",
+  "defaultEnabled": false,
+  "riskLevel": "high",
+  "fields": [
+    {
+      "key": "task_names",
+      "label": "子任务名列表（执行首个匹配任务及后续链）",
+      "type": "tags",
+      "default": [],
+      "risk": "high"
+    }
+  ]
+}

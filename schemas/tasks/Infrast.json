@@ -1,0 +1,99 @@
+{
+  "id": "Infrast",
+  "version": 3,
+  "label": "基建换班",
+  "description": "自动收取制造/贸易产物、无人机加速、线索交流与干员排班（支持默认、自定义 JSON 排班与一键轮换模式）",
+  "executor": "maa",
+  "maaType": "Infrast",
+  "retrySafety": "safe",
+  "defaultEnabled": true,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "mode",
+      "label": "基建模式",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "options": [
+        { "value": 0, "label": "默认换班模式 · 单设施最优解 (0)" },
+        { "value": 10000, "label": "自定义排班模式 · 读取 JSON (10000)" },
+        { "value": 20000, "label": "一键轮换模式 · 跳过中枢/电站/宿舍/办公 (20000)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "filename",
+      "label": "自定义基建排班 JSON 路径",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "mode": [10000] },
+      "placeholder": "如 normal.json（相对于 $MAA_CONFIG_DIR/infrast）",
+      "risk": "low"
+    },
+    {
+      "key": "plan_index",
+      "label": "自定义排班方案序号",
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 99,
+      "visibleWhen": { "mode": [10000] },
+      "risk": "low"
+    },
+    {
+      "key": "drones",
+      "label": "无人机用途",
+      "type": "select",
+      "default": "Money",
+      "visibleWhen": { "mode": [0, 20000] },
+      "options": [
+        { "value": "_NotUse", "label": "不使用" },
+        { "value": "Money", "label": "贸易站 - 龙门币" },
+        { "value": "SyntheticJade", "label": "贸易站 - 合成玉" },
+        { "value": "CombatRecord", "label": "制造站 - 作战记录" },
+        { "value": "PureGold", "label": "制造站 - 赤金" },
+        { "value": "OriginStone", "label": "制造站 - 源石碎片" },
+        { "value": "Chip", "label": "制造站 - 芯片组" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "threshold",
+      "label": "基建工作心情阈值",
+      "type": "slider",
+      "default": 0.3,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "visibleWhen": { "mode": [0, 10000] },
+      "risk": "low"
+    },
+    {
+      "key": "facility",
+      "label": "启用设施（支持全选/清空）",
+      "type": "multiselect",
+      "itemType": "string",
+      "default": ["Mfg", "Trade", "Power", "Control", "Reception", "Office", "Dorm"],
+      "options": [
+        { "value": "Mfg", "label": "制造站" },
+        { "value": "Trade", "label": "贸易站" },
+        { "value": "Control", "label": "控制中枢" },
+        { "value": "Power", "label": "发电站" },
+        { "value": "Dorm", "label": "宿舍" },
+        { "value": "Reception", "label": "会客室" },
+        { "value": "Office", "label": "办公室" },
+        { "value": "Processing", "label": "加工站" },
+        { "value": "Training", "label": "训练室" }
+      ],
+      "risk": "low"
+    },
+    { "key": "replenish", "label": "贸易站源石碎片自动补货", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "dorm_notstationed_enabled", "label": "宿舍启用“未进驻”选项", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "dorm_trust_enabled", "label": "宿舍剩余空位填充信赖干员", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "reception_message_board", "label": "会客室信息板收取信用", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "reception_clue_exchange", "label": "进行线索交流", "type": "boolean", "default": true, "risk": "low" },
+    { "key": "reception_send_clue", "label": "赠送多余线索", "type": "boolean", "default": true, "risk": "low" }
+  ]
+}

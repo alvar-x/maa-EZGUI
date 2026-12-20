@@ -1,0 +1,289 @@
+{
+  "id": "Roguelike",
+  "version": 3,
+  "label": "自动肉鸽",
+  "description": "集成战略全主题自动刷等级、投资、凹开局、刷坍缩范式、月度小队与深入调查（对齐最新 MAA 完整参数）",
+  "executor": "maa",
+  "maaType": "Roguelike",
+  "retrySafety": "safe",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "theme",
+      "label": "肉鸽主题",
+      "type": "select",
+      "default": "Phantom",
+      "options": [
+        { "value": "Phantom", "label": "傀影与猩红孤钻 (Phantom)" },
+        { "value": "Mizuki", "label": "水月与深蓝之树 (Mizuki)" },
+        { "value": "Sami", "label": "探索者的银凇止境 (Sami)" },
+        { "value": "Sarkaz", "label": "萨卡兹的无终奇语 (Sarkaz)" },
+        { "value": "JieGarden", "label": "岁的界园志异 (JieGarden)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "mode",
+      "label": "运行模式",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "options": [
+        { "value": 0, "label": "刷等级/点数 · 稳打更多层数 (0)" },
+        { "value": 1, "label": "刷源石锭 · 一层投资完退出 (1)" },
+        { "value": 4, "label": "凹开局 · 烧水/开局奖励/直升 (4)" },
+        { "value": 5, "label": "刷坍缩范式 · 仅萨米 (5)" },
+        { "value": 6, "label": "刷月度小队蚊子腿 (6)" },
+        { "value": 7, "label": "刷深入调查蚊子腿 (7)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "difficulty",
+      "label": "难度等级（-1 不切换，0–18 指定难度）",
+      "type": "integer",
+      "default": -1,
+      "min": -1,
+      "max": 18,
+      "risk": "low"
+    },
+    {
+      "key": "squad",
+      "label": "开局分队（可选择或手填主题专属分队）",
+      "type": "string",
+      "default": "远程战术分队",
+      "placeholder": "如 指挥分队、远程战术分队、点刺成锭分队",
+      "options": [
+        { "value": "指挥分队", "label": "指挥分队" },
+        { "value": "集群分队", "label": "集群分队" },
+        { "value": "后勤分队", "label": "后勤分队" },
+        { "value": "矛头分队", "label": "矛头分队" },
+        { "value": "突击战术分队", "label": "突击战术分队" },
+        { "value": "堡垒战术分队", "label": "堡垒战术分队" },
+        { "value": "远程战术分队", "label": "远程战术分队" },
+        { "value": "破坏战术分队", "label": "破坏战术分队" },
+        { "value": "高规格分队", "label": "高规格分队" },
+        { "value": "心胜于物分队", "label": "心胜于物分队（水月）" },
+        { "value": "物尽其用分队", "label": "物尽其用分队（水月）" },
+        { "value": "以人为本分队", "label": "以人为本分队（水月）" },
+        { "value": "永恒狩猎分队", "label": "永恒狩猎分队（萨米）" },
+        { "value": "生活至上分队", "label": "生活至上分队（萨米）" },
+        { "value": "科学主义分队", "label": "科学主义分队（萨米）" },
+        { "value": "特训分队", "label": "特训分队（萨米）" },
+        { "value": "博闻广记分队", "label": "博闻广记分队（萨卡兹）" },
+        { "value": "蓝图测绘分队", "label": "蓝图测绘分队（萨卡兹）" },
+        { "value": "点刺成锭分队", "label": "点刺成锭分队（萨卡兹）" },
+        { "value": "因地制宜分队", "label": "因地制宜分队（萨卡兹）" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "roles",
+      "label": "开局职业组",
+      "type": "select",
+      "default": "稳扎稳打",
+      "options": [
+        { "value": "取长补短", "label": "取长补短（先锋、医疗、术师）" },
+        { "value": "稳扎稳打", "label": "稳扎稳打（重装、术师、狙击）" },
+        { "value": "随心所欲", "label": "随心所欲（先锋、近卫、特种）" }
+      ],
+      "risk": "low"
+    },
+    { "key": "core_char", "label": "开局干员（中文名，留空自动选）", "type": "string", "default": "维什戴尔", "placeholder": "如 维什戴尔、棘刺、令、塑心", "risk": "low" },
+    { "key": "use_support", "label": "开局干员使用助战", "type": "boolean", "default": false, "risk": "low" },
+    {
+      "key": "use_nonfriend_support",
+      "label": "允许非好友助战干员",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "use_support": [true] },
+      "risk": "low"
+    },
+    { "key": "starts_count", "label": "最大探索次数", "type": "integer", "default": 5, "min": 1, "max": 9999, "risk": "low" },
+    {
+      "key": "stop_at_final_boss",
+      "label": "在第 5 层关底 Boss 前停止",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "theme": ["Mizuki", "Sami", "Sarkaz", "JieGarden"] },
+      "risk": "low"
+    },
+    { "key": "stop_at_max_level", "label": "肉鸽等级刷满后自动停止", "type": "boolean", "default": false, "risk": "low" },
+    { "key": "investment_enabled", "label": "启用源石锭投资", "type": "boolean", "default": true, "risk": "low" },
+    {
+      "key": "investments_count",
+      "label": "单次最大投资次数",
+      "type": "integer",
+      "default": 999,
+      "min": 0,
+      "max": 9999,
+      "visibleWhen": { "investment_enabled": [true] },
+      "risk": "low"
+    },
+    {
+      "key": "stop_when_investment_full",
+      "label": "投资满后自动停止",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "investment_enabled": [true] },
+      "risk": "low"
+    },
+    {
+      "key": "investment_with_more_score",
+      "label": "投资后尝试购物（模式 1）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [1] },
+      "risk": "low"
+    },
+    {
+      "key": "start_with_seed",
+      "label": "使用固定种子刷钱（萨卡兹投资模式）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "theme": ["Sarkaz"], "mode": [1] },
+      "risk": "low"
+    },
+    {
+      "key": "collectible_mode_start_list",
+      "label": "凹开局期望奖励（模式 4）",
+      "type": "multiselect",
+      "itemType": "string",
+      "boolMap": true,
+      "omitIfEmpty": true,
+      "default": [],
+      "visibleWhen": { "mode": [4] },
+      "options": [
+        { "value": "hot_water", "label": "热水壶（烧水）" },
+        { "value": "shield", "label": "护盾" },
+        { "value": "ingot", "label": "源石锭" },
+        { "value": "hope", "label": "希望（界园无效）" },
+        { "value": "random", "label": "随机收藏品" },
+        { "value": "key", "label": "钥匙（水月）" },
+        { "value": "dice", "label": "骰子（水月）" },
+        { "value": "ideas", "label": "2 构想（萨卡兹）" },
+        { "value": "ticket", "label": "票券（界园）" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "start_with_elite_two",
+      "label": "同时凹开局干员精二直升（模式 4）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [4] },
+      "risk": "low"
+    },
+    {
+      "key": "only_start_with_elite_two",
+      "label": "仅凹精二直升（忽视其他开局奖励）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [4], "start_with_elite_two": [true] },
+      "risk": "low"
+    },
+    {
+      "key": "collectible_mode_shopping",
+      "label": "烧水阶段启用购物（模式 4）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [4] },
+      "risk": "low"
+    },
+    {
+      "key": "collectible_mode_squad",
+      "label": "烧水所用分队（留空同步开局分队）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "mode": [4] },
+      "placeholder": "留空自动与开局分队一致",
+      "risk": "low"
+    },
+    {
+      "key": "refresh_trader_with_dice",
+      "label": "用骰子刷新商店刷指路鳞（水月）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "theme": ["Mizuki"] },
+      "risk": "low"
+    },
+    {
+      "key": "use_foldartal",
+      "label": "使用密文板（萨米）",
+      "type": "boolean",
+      "default": true,
+      "visibleWhen": { "theme": ["Sami"] },
+      "risk": "low"
+    },
+    {
+      "key": "first_floor_foldartal",
+      "label": "一层远见目标密文板（萨米，凹到即停）",
+      "type": "string",
+      "default": "",
+      "omitIfEmpty": true,
+      "visibleWhen": { "theme": ["Sami"] },
+      "placeholder": "留空不限制",
+      "risk": "low"
+    },
+    {
+      "key": "start_foldartal_list",
+      "label": "开局目标密文板（萨米模式 4 · 生活至上）",
+      "type": "tags",
+      "default": [],
+      "omitIfEmpty": true,
+      "visibleWhen": { "theme": ["Sami"], "mode": [4] },
+      "risk": "low"
+    },
+    {
+      "key": "check_collapsal_paradigms",
+      "label": "检测坍缩范式（萨米）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "theme": ["Sami"] },
+      "risk": "low"
+    },
+    {
+      "key": "double_check_collapsal_paradigms",
+      "label": "坍缩范式防漏检（萨米）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "theme": ["Sami"], "check_collapsal_paradigms": [true] },
+      "risk": "low"
+    },
+    {
+      "key": "expected_collapsal_paradigms",
+      "label": "期望触发的坍缩范式（萨米模式 5）",
+      "type": "tags",
+      "default": ["目空一些", "睁眼瞎", "图像损坏", "一抹黑"],
+      "omitIfEmpty": true,
+      "visibleWhen": { "theme": ["Sami"], "mode": [5] },
+      "risk": "low"
+    },
+    {
+      "key": "monthly_squad_auto_iterate",
+      "label": "月度小队自动切换（模式 6）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [6] },
+      "risk": "low"
+    },
+    {
+      "key": "monthly_squad_check_comms",
+      "label": "将月度小队通信纳入切换依据（模式 6）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [6] },
+      "risk": "low"
+    },
+    {
+      "key": "deep_exploration_auto_iterate",
+      "label": "深入调查自动切换（模式 7）",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": { "mode": [7] },
+      "risk": "low"
+    }
+  ]
+}

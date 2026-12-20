@@ -1,0 +1,38 @@
+{
+  "id": "RemainingSanity",
+  "version": 2,
+  "label": "剩余理智",
+  "description": "清空剩余理智（固定不吃药、不碎石、不限次数，按理智作战编译）",
+  "executor": "maa",
+  "maaType": "Fight",
+  "preset": "remaining_sanity",
+  "retrySafety": "conditional",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fixedParams": {
+    "medicine": 0,
+    "expiring_medicine": 0,
+    "stone": 0
+  },
+  "fields": [
+    {
+      "key": "series",
+      "label": "代理倍率",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "options": [
+        { "value": 0, "label": "AUTO（自动最大连战）" },
+        { "value": -1, "label": "不切换" },
+        { "value": 1, "label": "1 倍" },
+        { "value": 2, "label": "2 倍" },
+        { "value": 3, "label": "3 倍" },
+        { "value": 4, "label": "4 倍" },
+        { "value": 5, "label": "5 倍" },
+        { "value": 6, "label": "6 倍" }
+      ],
+      "risk": "low"
+    },
+    { "key": "stage", "label": "关卡指定（留空为当前/上次）", "type": "string", "default": "", "placeholder": "当前/上次 或 1-7", "catalogRef": "stages", "risk": "low" }
+  ]
+}

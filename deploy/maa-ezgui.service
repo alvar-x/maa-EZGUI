@@ -1,0 +1,26 @@
+[Unit]
+Description=maa-EZGUI control plane
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=maa-ezgui
+Group=maa-ezgui
+StateDirectory=maa-ezgui
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/maa-ezgui
+Environment=HOME=/var/lib/maa-ezgui
+Environment=PATH=/opt/maa-ezgui/helpers:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/maa-ezgui/environment
+ExecStart=/opt/maa-ezgui/current/maa-ezgui serve
+Restart=always
+RestartSec=5s
+TimeoutStopSec=60
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

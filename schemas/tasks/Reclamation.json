@@ -1,0 +1,68 @@
+{
+  "id": "Reclamation",
+  "version": 1,
+  "label": "生息演算",
+  "description": "自动运行生息演算（沙洲遗闻 / 沙中之火）刷分、刷建造点或自动制造读档刷货币",
+  "executor": "maa",
+  "maaType": "Reclamation",
+  "retrySafety": "safe",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": [
+    {
+      "key": "theme",
+      "label": "演算主题",
+      "type": "select",
+      "default": "Tales",
+      "options": [
+        { "value": "Tales", "label": "沙洲遗闻 (Tales)" },
+        { "value": "Fire", "label": "沙中之火 (Fire)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "mode",
+      "label": "运行模式",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "options": [
+        { "value": 0, "label": "刷分与建造点 · 进图直退 (0)" },
+        { "value": 1, "label": "自动制造与读档刷货币/赤金 (1)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "tools_to_craft",
+      "label": "自动制造物品列表（建议填子串）",
+      "type": "tags",
+      "default": ["荧光棒"],
+      "omitIfEmpty": true,
+      "visibleWhen": { "mode": [1] },
+      "risk": "low"
+    },
+    {
+      "key": "increment_mode",
+      "label": "数量增加点击方式",
+      "type": "select",
+      "valueType": "integer",
+      "default": 0,
+      "visibleWhen": { "mode": [1] },
+      "options": [
+        { "value": 0, "label": "连点 (0)" },
+        { "value": 1, "label": "长按 (1)" }
+      ],
+      "risk": "low"
+    },
+    {
+      "key": "num_craft_batches",
+      "label": "单次最大制造轮数",
+      "type": "integer",
+      "default": 16,
+      "min": 1,
+      "max": 999,
+      "visibleWhen": { "mode": [1] },
+      "risk": "low"
+    }
+  ]
+}

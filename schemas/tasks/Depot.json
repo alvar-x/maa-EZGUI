@@ -1,0 +1,12 @@
+{
+  "id": "Depot",
+  "version": 1,
+  "label": "仓库识别",
+  "description": "自动扫描并识别游戏内仓库养成材料与道具库存数据（结果输出至 MAA 日志/回调）",
+  "executor": "maa",
+  "maaType": "Depot",
+  "retrySafety": "safe",
+  "defaultEnabled": false,
+  "riskLevel": "low",
+  "fields": []
+}

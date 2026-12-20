@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "transport": "SSE",
+  "endpoint": "/api/v1/events",
+  "envelope": {
+    "seq": "integer (monotonic per process, replayable via Last-Event-ID)",
+    "type": "string",
+    "timestamp": "integer (UTC ms)",
+    "payload": "object"
+  },
+  "events": [
+    "overview.snapshot",
+    "device.state_changed",
+    "lease.changed",
+    "run.queued",
+    "run.started",
+    "run.step_updated",
+    "run.finished",
+    "attempt.log_line",
+    "incident.created",
+    "sequence.changed",
+    "settings.changed",
+    "update.status_changed"
+  ]
+}
