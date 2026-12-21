@@ -19,10 +19,12 @@ bash pve-setup.sh [--create | --ctid ID] [--dry-run] [--yes]
   --repo OWNER/REPO --release TAG     独立下载入口，默认 latest
   --rollback --ctid ID   撤销本脚本的设备和功能设置，保留 CT 与数据
   --dry-run         仅输出计划，不下载或修改系统
-  --yes             确认所选操作
+  新建时逐项询问未指定的资源，回车或 yes 保留默认，输入数字修改。
+  --yes             跳过资源询问并确认执行
 HELP
 }
-id='' storage='' templates='' bridge=vmbr0 cores=4 memory=6144 disk=40 gpu=''
+unset cores memory disk
+id='' storage='' templates='' bridge=vmbr0 gpu=''
 repo=alvar-x/maa-EZGUI release=latest
 create=0 undo=0 dry=0 yes=0 local_files=0
 while (($#)); do
@@ -51,9 +53,30 @@ fi
 for item in "$storage" "$templates"; do
   [[ -z $item || $item =~ ^[a-zA-Z][a-zA-Z0-9_.-]*$ ]] || die '无效的存储名'
 done
-for n in "$cores" "$memory" "$disk"; do [[ $n =~ ^[1-9][0-9]{0,6}$ ]] || die '资源配额必须为正整数'; done
+resource() {
+  local name=$1 label=$2 default=$3 value
+  if [[ -v $name ]]; then
+    [[ ${!name} =~ ^[1-9][0-9]{0,6}$ ]] || die "$label 必须为 1 至 7 位正整数"
+    return
+  fi
+  value=$default
+  if ((create && !dry && !yes)); then
+    while true; do
+      read -r -p "$label [$default]（回车或 yes 保留，输入数字修改）： " value || die '输入中断，已取消'
+      case ${value,,} in
+        ''|y|yes) value=$default; break ;;
+      esac
+      [[ $value =~ ^[1-9][0-9]{0,6}$ ]] && break
+      echo '请输入 1 至 7 位正整数，不带单位。' >&2
+    done
+  fi
+  printf -v "$name" '%s' "$value"
+}
 [[ -z $gpu || $gpu =~ ^renderD[0-9]{1,4}$ ]] || die '请指定 renderD 节点名'
 [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $release =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die '无效的发布源'
+resource cores 'CPU 核心数' 4
+resource memory '内存 MiB（6144 MiB = 6 GiB）' 6144
+resource disk '磁盘 GiB' 40
 if ((create)); then
   echo "新建 Debian 12 非特权 CT ${id:-自动编号}，$cores 核 / $memory MiB / $disk GiB，$bridge DHCP，开机自启"
   echo "模板存储 ${templates:-自动}，磁盘存储 ${storage:-自动}"
@@ -94,7 +117,7 @@ fi
 if [[ -n $gpu ]]; then [[ -c /dev/dri/$gpu ]] || die '指定的 GPU 不存在'; fi
 if ((!yes)); then
   read -r -p "确认执行以上操作（CT $id）？[y/N] " answer
-  [[ $answer == y || $answer == Y ]] || die '已取消'
+  [[ ${answer,,} == y || ${answer,,} == yes ]] || die '已取消'
 fi
 
 # Modify only the live configuration under the same lock as pct. Preserve

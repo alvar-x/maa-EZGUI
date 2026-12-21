@@ -151,6 +151,8 @@ type Config struct {
 	Publisher                    domain.EventPublisher
 	DataDir, ADBAddr, CertSHA256 string
 	SystemBinary                 string
+	PanelVersion                 string
+	SimMode                      bool
 	Source                       Source
 	Verifier                     APKVerifier
 	Installer                    APKInstaller
@@ -158,7 +160,14 @@ type Config struct {
 }
 type Manager struct {
 	Config
-	mu             sync.Mutex
+	mu sync.Mutex
+
+	panelMu                    sync.RWMutex
+	panel                      PanelStatus
+	panelManifest, stagedPanel Manifest                            // guarded by mu
+	panelTransport             http.RoundTripper                   // test fixture
+	panelHelper                func(context.Context, string) error // test fixture
+
 	versionMu      sync.Mutex
 	systemVersion  string
 	versionChecked time.Time
@@ -197,15 +206,17 @@ type APKStatus struct {
 	InstalledVersionName string `json:"installedVersionName"`
 }
 type UpdateStatusSnapshot struct {
+	Panel   PanelStatus             `json:"panel"`
 	MAA     MAAStatus               `json:"maa"`
 	APK     APKStatus               `json:"apk"`
 	History []store.UpdateCandidate `json:"history"`
 }
 type settings struct {
-	MAA      bool `json:"maaAutoUpdate"`
-	APK      bool `json:"apkAutoUpdate"`
-	MAADelay int  `json:"maaUpdateDelaySec"`
-	APKDelay int  `json:"apkUpdateDelaySec"`
+	PanelAutoUpdate bool `json:"panelAutoUpdate"`
+	MAA             bool `json:"maaAutoUpdate"`
+	APK             bool `json:"apkAutoUpdate"`
+	MAADelay        int  `json:"maaUpdateDelaySec"`
+	APKDelay        int  `json:"apkUpdateDelaySec"`
 }
 type checkRecord struct {
 	At    int64
@@ -290,8 +301,11 @@ func (m *Manager) write(ctx context.Context, key string, v any) error {
 	return m.Store.SetSetting(ctx, key, string(b))
 }
 func (m *Manager) policy(ctx context.Context, kind string) (bool, int) {
-	ps := settings{true, true, 3600, 3600}
+	ps := settings{MAA: true, APK: true, MAADelay: 3600, APKDelay: 3600}
 	m.read(ctx, "panel.settings", &ps)
+	if kind == "panel" {
+		return ps.PanelAutoUpdate, 0
+	}
 	if kind == "apk" {
 		return ps.APK, max(0, ps.APKDelay)
 	}
@@ -321,6 +335,7 @@ func (m *Manager) track(ctx context.Context, kind string) (Track, error) {
 }
 func (m *Manager) Status(ctx context.Context) (UpdateStatusSnapshot, error) {
 	var res UpdateStatusSnapshot
+	res.Panel = m.panelStatus(ctx)
 	var err error
 	if res.MAA.Track, err = m.track(ctx, "maa"); err != nil {
 		return res, err
@@ -416,6 +431,9 @@ func (m *Manager) Check(ctx context.Context, kind string) error {
 	return m.check(ctx, kind)
 }
 func (m *Manager) check(ctx context.Context, kind string) (err error) {
+	if kind == "panel" {
+		return m.checkPanel(ctx)
+	}
 	if kind != "maa" && kind != "apk" {
 		return errors.New("invalid update kind")
 	}
@@ -521,6 +539,9 @@ func (m *Manager) Apply(ctx context.Context, kind string, forceNow bool) error {
 	return m.apply(ctx, kind, forceNow)
 }
 func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
+	if kind == "panel" {
+		return m.applyPanel(ctx, force)
+	}
 	c, err := m.Store.LatestUpdate(ctx, kind)
 	if errors.Is(err, store.ErrNotFound) && force {
 		if err := m.check(ctx, kind); err != nil {
@@ -591,7 +612,7 @@ func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
 }
 
 func (m *Manager) Tick(ctx context.Context) {
-	for _, kind := range []string{"maa", "apk"} {
+	for _, kind := range []string{"maa", "apk", "panel"} {
 		if auto, _ := m.policy(ctx, kind); !auto {
 			continue
 		}
@@ -621,7 +642,13 @@ func (m *Manager) download(ctx context.Context, kind string, v Manifest, dest st
 	if _, err := v.fileHash(kind); err != nil {
 		return err
 	}
-	input, err := m.Source.Open(ctx, kind, v)
+	var input io.ReadCloser
+	var err error
+	if kind == "panel" {
+		input, err = m.openPanel(ctx, v.URL)
+	} else {
+		input, err = m.Source.Open(ctx, kind, v)
+	}
 	if err != nil {
 		return err
 	}

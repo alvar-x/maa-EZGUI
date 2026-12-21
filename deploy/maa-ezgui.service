@@ -19,6 +19,9 @@ RestartSec=5s
 TimeoutStopSec=60
 PrivateTmp=yes
 ProtectSystem=strict
+# Only the sudo helper can write here (root:root 0755).
+ReadWritePaths=/opt/maa-ezgui
+ReadOnlyPaths=/opt/maa-ezgui/helpers
 ProtectHome=yes
 UMask=0077
 

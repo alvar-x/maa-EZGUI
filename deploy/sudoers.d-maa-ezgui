@@ -1,2 +1,3 @@
 Defaults:maa-ezgui env_reset
 maa-ezgui ALL=(root) NOPASSWD: /opt/maa-ezgui/helpers/docker
+maa-ezgui ALL=(root) NOPASSWD: /opt/maa-ezgui/helpers/panel-update

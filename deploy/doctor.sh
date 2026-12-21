@@ -6,7 +6,12 @@ standalone=0
 for arg in "$@"; do [[ $arg == --standalone ]] && standalone=1; done
 if (( ! standalone )); then
   for bin in /opt/maa-ezgui/current/maa-ezgui ./dist/maa-ezgui; do
-    if [[ -f $bin && -x $bin ]]; then exec "$bin" doctor "$@"; fi
+    if [[ -f $bin && -x $bin ]]; then
+      if (( EUID == 0 )) && [[ $bin == /opt/maa-ezgui/current/maa-ezgui ]]; then
+        exec runuser -u maa-ezgui -- "$bin" doctor "$@"
+      fi
+      exec "$bin" doctor "$@"
+    fi
   done
   if command -v maa-ezgui >/dev/null; then exec maa-ezgui doctor "$@"; fi
 fi

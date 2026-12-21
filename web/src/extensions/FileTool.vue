@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { api, fetchPanel } from '@/api/client'
 import EzCheckbox from '@/components/EzCheckbox.vue'
+import IosSelect from '@/components/IosSelect.vue'
 import TaskActions from './TaskActions.vue'
 import { download } from './model'
 import {
@@ -61,6 +62,14 @@ const facility = computed(() =>
     .filter((k) => plan.value.rooms[k].length)
     .map((k) => facilities[k][1]),
 )
+const remoteOptions = computed(() => files.value.map((f) => ({ value: f, label: f })))
+const facilityOptions = Object.entries(facilities).map(([k, v]) => ({ value: k, label: v[0] }))
+function productOptions(key: string, current?: string) {
+  const opts = [{ value: '', label: '不指定产物' }]
+  if (current && !products[key]?.[current]) opts.push({ value: current, label: current })
+  for (const [value, label] of Object.entries(products[key] ?? {})) opts.push({ value, label })
+  return opts
+}
 function matchTime() {
   const time = new Date().toLocaleTimeString('en-GB', {
     timeZone: 'Asia/Shanghai',
@@ -228,9 +237,14 @@ function addPlan(copy: boolean) {
           }
         "
       />
-      <select v-if="files.length" v-model="remote" aria-label="已托管文件">
-        <option v-for="f in files" :key="f">{{ f }}</option></select
-      ><button v-if="remote" :disabled="busy" @click="load('remote')">载入</button>
+      <IosSelect
+        v-if="files.length"
+        :model-value="remote"
+        :options="remoteOptions"
+        placeholder="选择已托管文件"
+        aria-label="已托管文件"
+        @update:model-value="(v) => (remote = String(v))"
+      /><button v-if="remote" :disabled="busy" @click="load('remote')">载入</button>
     </div>
     <details>
       <summary class="cursor-pointer">粘贴 JSON</summary>
@@ -280,9 +294,12 @@ function addPlan(copy: boolean) {
         </div>
       </div>
       <div class="row">
-        <select v-model="roomType" aria-label="设施">
-          <option v-for="(v, k) in facilities" :key="k" :value="k">{{ v[0] }}</option></select
-        ><button :disabled="(plan.rooms[roomType]?.length || 0) >= facilities[roomType][2]" @click="addRoom">
+        <IosSelect
+          :model-value="roomType"
+          :options="facilityOptions"
+          aria-label="设施"
+          @update:model-value="(v) => (roomType = String(v))"
+        /><button :disabled="(plan.rooms[roomType]?.length || 0) >= facilities[roomType][2]" @click="addRoom">
           ＋ 添加房间
         </button>
       </div>
@@ -297,18 +314,13 @@ function addPlan(copy: boolean) {
               room.operators = ($event.target as HTMLInputElement).value.split(/[,，、\s]+/).filter(Boolean)
             "
           />
-          <select
+          <IosSelect
             v-if="products[key]"
-            :value="room.product || ''"
+            :model-value="room.product || ''"
+            :options="productOptions(key, room.product)"
             aria-label="产物"
-            @change="room.product = ($event.target as HTMLSelectElement).value || undefined"
-          >
-            <option value="">不指定产物</option>
-            <option v-if="room.product && !products[key][room.product]" :value="room.product">
-              {{ room.product }}
-            </option>
-            <option v-for="(label, value) in products[key]" :key="value" :value="value">{{ label }}</option>
-          </select>
+            @update:model-value="(v) => (room.product = String(v) || undefined)"
+          />
           <EzCheckbox v-model="room.autofill" label="自动填充" /><EzCheckbox
             v-model="room.skip"
             label="跳过"

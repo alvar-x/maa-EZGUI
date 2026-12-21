@@ -2,6 +2,7 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { appState } from '@/core/state'
 import { api } from '@/api/client'
+import IosSelect from '@/components/IosSelect.vue'
 import type { RunSummary } from '@/core/types'
 import {
   combinations, depotPulls, download, filterAndSortOperators, recentRecognitions, recruitFloor, unownedPredicate,
@@ -35,6 +36,10 @@ const ELITE_ICONS: Record<number, string> = {
   1: elite1Icon,
   2: elite2Icon,
 }
+const recruitDurationOptions = [
+  { value: 'long', label: '9 小时 · 3–6 星' },
+  { value: 'short', label: '3:50 · 1–4 星' },
+]
 const POTENTIAL_ICONS: Record<number, string> = {
   1: potential1Icon,
   2: potential2Icon,
@@ -411,10 +416,12 @@ async function refresh(id: string) {
     <template v-if="recruit">
       <div class="row">
         <b class="mr-auto">标签组合 · {{ selected.length }} / 5</b><button @click="selected = []">清空</button
-        ><select v-model="short" aria-label="招募时长">
-          <option :value="false">9 小时 · 3–6 星</option>
-          <option :value="true">3:50 · 1–4 星</option>
-        </select>
+        ><IosSelect
+          :model-value="short ? 'short' : 'long'"
+          :options="recruitDurationOptions"
+          aria-label="招募时长"
+          @update:model-value="(v) => (short = v === 'short')"
+        />
       </div>
       <p v-if="!tags.length">缺少本地 recruitment.json，无法计算组合。</p>
       <div class="row">
