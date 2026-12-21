@@ -117,6 +117,23 @@ func TestPanelVersionOrdering(t *testing.T) {
 	}
 }
 
+func TestPanelHelperRequiresSystemdRunOnHelperPath(t *testing.T) {
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "panel-update")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if problem := panelHelperProblem(helper, dir); !strings.Contains(problem, "systemd-run") {
+		t.Fatal(problem)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte("#!/bin/sh"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if problem := panelHelperProblem(helper, t.TempDir(), dir); problem != "" {
+		t.Fatal(problem)
+	}
+}
+
 func TestPanelDiscovery(t *testing.T) {
 	m, g := panelFixture(t)
 	ctx := t.Context()

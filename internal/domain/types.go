@@ -15,6 +15,21 @@ const (
 	DeviceFault    DevicePowerState = "fault"
 )
 
+type APKProbeState string
+
+const (
+	APKUnknown   APKProbeState = "unknown"
+	APKInstalled APKProbeState = "installed"
+	APKAbsent    APKProbeState = "absent"
+)
+
+// APKInstallation retains the last confirmed version when ADB is unavailable.
+type APKInstallation struct {
+	ProbeState  APKProbeState `json:"probeState"`
+	VersionCode int64         `json:"versionCode"`
+	Version     string        `json:"version"`
+}
+
 type PowerPolicy string
 
 const (

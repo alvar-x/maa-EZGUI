@@ -145,7 +145,7 @@ sudo docker ps --format '{{.Names}} {{.Ports}}'
 
 ## 8. MAA 下载中断或 B 服 APK 拒绝安装
 
-**原因**　默认 MAA 更新优先访问 `api.maa.plus`，失败回退 GitHub Releases。网络中断可能留下 `.partial`。B 服 APK 需要独立核验的证书指纹及本地验签工具。
+**原因**　默认 MAA 更新优先访问 `api.maa.plus`，失败回退 GitHub Releases。网络中断可能留下 `.partial`。B 服 APK 需要本地验签工具。官方源可省略证书指纹，自定义清单必须配置。
 
 **验证**　在面板主机检查网络、磁盘和工具。最后一条只检查是否设置指纹，不输出内容。
 
@@ -159,7 +159,8 @@ sudo grep -q '^MAA_EZGUI_APK_CERT_SHA256=.' /etc/maa-ezgui/environment && echo c
 
 **处理**　恢复网络或修正面板更新代理后重试同版本，保留 `maa/download-cache/` 中的断点文件供续传。自定义清单优先于默认来源。
 
-- APK 工具缺失时执行 `sudo apt-get install aapt apksigner`。用 `sudoedit /etc/maa-ezgui/environment` 设置 `MAA_EZGUI_APK_CERT_SHA256`，填入已独立核验的已安装 B 服签名证书 SHA-256（64 位十六进制）。禁止从候选 APK 取值或跳过校验。
+- 若面板显示 `system` 或读取 MaaCore 版本失败，在服务工作目录运行 `sudo -u maa-ezgui -H /usr/local/bin/maa version`。若系统版 Core 缺少 `libatomic.so.1`，安装 `libatomic1` 后重新检查更新。
+- APK 工具缺失时执行 `sudo apt-get install aapt apksigner`。首次安装请手动点击「立即更新 APK」。如需固定证书，用 `sudoedit /etc/maa-ezgui/environment` 设置 `MAA_EZGUI_APK_CERT_SHA256`，填入已独立核验的已安装 B 服签名证书 SHA-256（64 位十六进制）。禁止从候选 APK 取值或跳过校验。
 - 环境文件变更后，仅在任务空闲且获准维护时运行 `sudo systemctl restart maa-ezgui.service`。仍失败时核对包名 `com.hypergryph.arknights.bilibili`、`arm64-v8a`、签名与 `versionCode`。
 
 ## 提交脱敏 Issue

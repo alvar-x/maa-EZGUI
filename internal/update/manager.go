@@ -202,9 +202,10 @@ type MAAStatus struct {
 }
 type APKStatus struct {
 	Track
-	PackageName          string `json:"packageName"`
-	InstalledVersionCode int64  `json:"installedVersionCode"`
-	InstalledVersionName string `json:"installedVersionName"`
+	PackageName          string               `json:"packageName"`
+	ProbeState           domain.APKProbeState `json:"probeState"`
+	InstalledVersionCode int64                `json:"installedVersionCode"`
+	InstalledVersionName string               `json:"installedVersionName"`
 }
 type UpdateStatusSnapshot struct {
 	Panel   PanelStatus             `json:"panel"`
@@ -246,7 +247,7 @@ func New(cfg Config) *Manager {
 		}
 	}
 	if cfg.Verifier == nil {
-		cfg.Verifier = AndroidVerifier{cfg.CertSHA256}
+		cfg.Verifier = androidVerifier(cfg.Source, cfg.CertSHA256)
 	}
 	if cfg.Installer == nil {
 		cfg.Installer = ADBInstaller{cfg.ADBAddr}
@@ -345,9 +346,10 @@ func (m *Manager) Status(ctx context.Context) (UpdateStatusSnapshot, error) {
 		return res, err
 	}
 	res.APK.PackageName = PackageName
-	var v Manifest
-	m.read(ctx, "update.installed", &v)
-	res.APK.InstalledVersionCode, res.APK.InstalledVersionName = v.VersionCode, v.Version
+	installed := domain.APKInstallation{ProbeState: domain.APKUnknown}
+	m.read(ctx, "update.installed", &installed)
+	res.APK.ProbeState = installed.ProbeState
+	res.APK.InstalledVersionCode, res.APK.InstalledVersionName = installed.VersionCode, installed.Version
 	res.MAA.SkippedVersions = []string{}
 	m.read(ctx, "update.skipped_versions", &res.MAA.SkippedVersions)
 	id, err := m.current()
@@ -467,15 +469,12 @@ func (m *Manager) check(ctx context.Context, kind string) (err error) {
 	}
 	var current, known bool
 	if kind == "apk" {
-		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-		code, name, probeErr := m.Installer.Installed(probe)
-		cancel()
-		if probeErr == nil {
-			if err := m.write(ctx, "update.installed", Manifest{VersionCode: code, Version: name}); err != nil {
-				return err
-			}
-			known, current = code > 0, code > 0 && v.VersionCode <= code
+		installed, err := m.probeAPK(ctx)
+		if err != nil {
+			return err
 		}
+		known = installed.ProbeState != domain.APKUnknown
+		current = installed.ProbeState == domain.APKInstalled && v.VersionCode <= installed.VersionCode
 	} else if v.Mode == officialCLI {
 		id, err := m.current()
 		if err != nil {
@@ -488,7 +487,7 @@ func (m *Manager) check(ctx context.Context, kind string) (err error) {
 			version = m.version(ctx, id)
 		}
 		known = version != "system"
-		current = known && version == v.Version
+		current = known && sameCoreVersion(version, v.Version)
 	}
 	c, err := m.Store.UpdateByHash(ctx, kind, hash)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -537,6 +536,14 @@ func (m *Manager) Apply(ctx context.Context, kind string, forceNow bool) error {
 		return store.ErrConflict
 	}
 	defer m.mu.Unlock()
+	// Tick already probes under the same lock. A standalone automatic apply
+	// must not authorize a download from a previous check or process.
+	if kind == "apk" && !forceNow {
+		if _, err := m.probeAPK(ctx); err != nil {
+			return err
+		}
+		m.publish(ctx)
+	}
 	return m.apply(ctx, kind, forceNow)
 }
 func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
@@ -574,25 +581,54 @@ func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
 	if hash, err := v.identity(kind); err != nil || hash != c.IdentityHash {
 		return errors.New("候选清单校验失败")
 	}
-	if c.Status == "active" {
-		// Checks treat newer installations as current, but a forced
-		// downgrade must still return an explicit rejection.
-		if kind == "apk" {
-			var installed Manifest
-			m.read(ctx, "update.installed", &installed)
-			if v.VersionCode < installed.VersionCode {
-				return errors.New("禁止降级已安装的 APK")
-			}
-		}
+	if kind != "apk" && c.Status == "active" {
 		return nil
 	}
 	// Missing local prerequisites are recoverable. Leave the candidate
 	// eligible for a later tick without creating an update incident.
 	if kind == "apk" {
+		if c.Status == "active" {
+			installed, err := m.probeAPK(ctx)
+			if err != nil {
+				return err
+			}
+			m.publish(ctx)
+			if installed.ProbeState == domain.APKUnknown {
+				return errAPKUnknown
+			}
+			if v.VersionCode < installed.VersionCode {
+				return errors.New("禁止降级已安装的 APK")
+			}
+			if v.VersionCode == installed.VersionCode {
+				return nil
+			}
+			if err := m.transition(ctx, &c, "observing"); err != nil {
+				return err
+			}
+		}
+		if !force {
+			var installed domain.APKInstallation
+			m.read(ctx, "update.installed", &installed)
+			if installed.ProbeState != domain.APKInstalled || installed.VersionCode <= 0 || installed.VersionCode >= v.VersionCode {
+				return nil
+			}
+		}
 		if verifier, ok := m.Verifier.(interface{ Ready() error }); ok {
 			if err := verifier.Ready(); err != nil {
 				return err
 			}
+		}
+		if verifier, ok := m.Verifier.(AndroidVerifier); ok && verifier.official && verifier.CertSHA256 == "" {
+			// Cached candidates may predate a switch from a custom manifest.
+			fresh, err := m.Source.Discover(ctx, "apk")
+			if err != nil {
+				return err
+			}
+			hash, err := fresh.identity("apk")
+			if err != nil || hash != c.IdentityHash || fresh.VersionCode != v.VersionCode || fresh.Size != v.Size {
+				return errors.New("B 服官方清单已变化，请重新检查更新")
+			}
+			v = fresh
 		}
 	} else if _, sim := m.Source.(*SimUpdateSource); !sim && (!force || v.Mode == officialCLI) {
 		// A manually supplied complete bundle can bootstrap its own CLI.
@@ -604,7 +640,7 @@ func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
 	if kind == "maa" {
 		err = m.activate(ctx, &c, v)
 	} else {
-		err = m.install(ctx, &c, v)
+		err = m.install(ctx, &c, v, force)
 	}
 	if err == nil {
 		return nil
@@ -675,7 +711,7 @@ func (m *Manager) download(ctx context.Context, kind string, v Manifest, dest st
 	hash, expected := sha256.New(), v.SHA256
 	if kind == "apk" && v.SHA256 == "" {
 		// Bilibili provides MD5 for transport integrity. AndroidVerifier
-		// independently authenticates the APK against the pinned signer.
+		// checks the APK signature and any configured certificate pin.
 		hash, expected = md5.New(), v.MD5
 	}
 	pw := &progressWriter{

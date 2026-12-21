@@ -123,6 +123,24 @@ func parseOfficialRelease(release officialReleasePayload) (Manifest, error) {
 	return Manifest{}, errors.New("未找到匹配的 Linux MAA 发布文件")
 }
 
+// officialHost returns an empty host for anything outside HTTPS on port 443.
+func officialHost(u *url.URL) string {
+	if u.Scheme != "https" || u.User != nil || u.Port() != "" && u.Port() != "443" {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+func maaMetadataRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) <= 4 {
+		switch officialHost(req.URL) {
+		case "api.maa.plus", "api.github.com", "github.com":
+			return nil
+		}
+	}
+	return http.ErrUseLastResponse
+}
+
 func (s OfficialSource) officialHTTPClient(proxy *url.URL, allowLocal bool) http.Client {
 	tr := &http.Transport{DisableKeepAlives: true}
 	if proxy != nil {
@@ -130,8 +148,7 @@ func (s OfficialSource) officialHTTPClient(proxy *url.URL, allowLocal bool) http
 	} else if !allowLocal {
 		tr.DialContext = publicDialer().DialContext
 	}
-	// Production endpoints are fixed and redirects are never followed.
-	return http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return http.Client{Transport: tr, CheckRedirect: maaMetadataRedirect}
 }
 
 func (s OfficialSource) fetchMAAOfficialAPI(ctx context.Context, client http.Client, origin string) (Manifest, error) {
@@ -232,19 +249,26 @@ func cliEnv(dir, data string) []string {
 		"MAA_CACHE_DIR=" + filepath.Join(dir, "cache"), "MAA_STATE_DIR=" + filepath.Join(dir, "state")}
 }
 
-func coreVersion(ctx context.Context, binary, dir string, env []string) string {
+func coreVersion(ctx context.Context, binary, dir string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "version")
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("读取 MaaCore 版本超时或取消: %w", ctx.Err())
+	}
 	if err != nil {
-		return ""
+		return "", errors.New("执行 maa version 失败，请检查 maa-cli 和 MaaCore 运行库（含 libatomic1）")
 	}
 	if match := coreVersionLine.FindSubmatch(out); match != nil {
-		return string(match[1])
+		return "v" + strings.TrimLeft(string(match[1]), "vV"), nil
 	}
-	return ""
+	return "", errors.New("maa version 未输出可识别的 MaaCore 版本")
+}
+
+func sameCoreVersion(a, b string) bool {
+	return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v")
 }
 
 func (m *Manager) systemCoreVersion(ctx context.Context, refresh bool) string {
@@ -263,8 +287,8 @@ func (m *Manager) systemCoreVersion(ctx context.Context, refresh bool) string {
 		return "system"
 	}
 	defer os.RemoveAll(dir)
-	version := coreVersion(ctx, m.SystemBinary, dir, cliEnv(dir, maa.DefaultDataDir()))
-	if version == "" {
+	version, err := coreVersion(ctx, m.SystemBinary, dir, cliEnv(dir, maa.DefaultDataDir()))
+	if err != nil {
 		version = "system"
 	}
 	if ctx.Err() == nil {
@@ -362,7 +386,11 @@ func (m *Manager) stageOfficial(ctx context.Context, dir string, v Manifest) err
 	}
 	m.clearOfficialDownloadCache()
 	// Stable can change during the observation window or lag behind GitHub.
-	if version := coreVersion(ctx, binary, dir, env); version != v.Version {
+	version, err := coreVersion(ctx, binary, dir, env)
+	if err != nil {
+		return err
+	}
+	if !sameCoreVersion(version, v.Version) {
 		return fmt.Errorf("MaaCore 版本不匹配: %q (预期 %s)", version, v.Version)
 	}
 	hotCtx, cancelHot := context.WithTimeout(ctx, officialHotUpdateTimeout)

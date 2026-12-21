@@ -497,6 +497,7 @@ export interface APKUpdateTrackState {
   autoUpdate: boolean
   delaySec: number
   packageName: string
+  probeState?: 'installed' | 'absent' | 'unknown'
   installedVersionCode: number
   installedVersionName: string
   status: string

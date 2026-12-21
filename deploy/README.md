@@ -65,7 +65,7 @@ readlink "$LOCAL_STAGING_DIR/current"
 - 使用独立的 maa-ezgui 系统用户与同名组，状态目录为 /var/lib/maa-ezgui，程序与 releases 目录由 root 管理。不要把服务用户加入 docker 组。
 - 将 maa-ezgui-docker-helper.sh 以 root 所有、0755 安装为 /opt/maa-ezgui/helpers/docker。该文件同时作为 PATH 包装器和 sudo 入口。通过 visudo 校验 sudoers.d-maa-ezgui，安装到 /etc/sudoers.d/maa-ezgui，权限 0440。保持 Compose 目录 /srv/stacks/redroid、配置、环境文件及父目录由 root 控制，服务用户仅可读取。仅支持固定 redroid 与 ws-scrcpy 操作。
 - 只安装 `maa-ezgui.service`，由 systemd 管理自启和故障恢复。ADB 与投屏上游限制在回环地址。
-- /etc/maa-ezgui/environment 可设置服务环境。安装 adb、aapt 与 apksigner。提供 MAA_EZGUI_APK_CERT_SHA256，值须来自独立核验的已安装 B 服签名证书。未配置或工具缺失时拒绝安装。不要从候选 APK 获取信任指纹。
+- /etc/maa-ezgui/environment 可设置服务环境。安装 adb、aapt 与 apksigner。默认 B 服源首次安装需手动点击「立即更新 APK」，未指定指纹时依赖官方 HTTPS 渠道确认来源。MAA_EZGUI_APK_CERT_SHA256 在官方源可选，自定义清单必填。配置后严格比对已独立核验的签名证书。不要从候选 APK 获取信任指纹。
 - MAA_EZGUI_MAA_MANIFEST 与 MAA_EZGUI_APK_MANIFEST 分别指向管理员信任的稳定版 HTTPS JSON 清单。字段为 version、url、sha256（64 位十六进制）、size（字节），APK 还需整数 versionCode。未配置自定义清单时使用内置官方来源。MAA 压缩包与清单必须同源，使用 tar.gz，根目录包含 bin/maa、data/lib、data/resource、cache 与 manifest.json，禁止链接和特殊文件。校验下载哈希后执行候选程序，清单发布者必须可信。APK 下载及重定向仅允许代码列出的官方 HTTPS 主机，直连并检查实际 IP。模拟模式使用独立数据目录，禁止与正式服务共用。
 - 以服务用户运行 `deploy/backup-db.sh` 或 `maa-ezgui backup --dest /path/to/new.db` 创建 SQLite 在线快照。目标文件须不存在。恢复时先停面板服务，保留原数据库及 WAL 文件，使用一致快照恢复。
 

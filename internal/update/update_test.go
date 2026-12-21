@@ -1,6 +1,7 @@
 package update
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/maa-ezgui/maa-ezgui/internal/device"
+	"github.com/maa-ezgui/maa-ezgui/internal/domain"
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
 	"github.com/maa-ezgui/maa-ezgui/internal/task"
 )
@@ -139,6 +142,56 @@ func TestDelayedActivationRollbackRetention(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+func TestOfficialRedirectPolicies(t *testing.T) {
+	request := func(raw string) *http.Request {
+		t.Helper()
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Request{URL: u}
+	}
+	api := request("https://api.github.com/releases/latest")
+	asset := request("https://github.com/releases/download/v1/SHA256SUMS")
+	for _, tc := range []struct {
+		raw                                                         string
+		apkMetadata, apkFile, maaMetadata, panelMetadata, panelFile bool
+	}{
+		{"https://line1-h5-pc-api.biligame.com:443/", true, true, false, false, false},
+		{"https://pkg.biligame.com/", false, true, false, false, false},
+		{"https://game.cdn.BILIGAME.net:443/", false, true, false, false, false},
+		{"https://a.hdslb.com/", false, true, false, false, false},
+		{"https://dl.hypergryph.com/", false, true, false, false, false},
+		{"https://api.maa.plus/", false, false, true, false, false},
+		{"https://api.github.com:443/", false, false, true, true, false},
+		{"https://github.com/", false, false, true, false, true},
+		{"https://new.cdn.githubusercontent.com:443/", false, false, false, false, true},
+		{"https://release-assets.githubusercontent.com/", false, false, false, false, true},
+		{"https://user@api.github.com/", false, false, false, false, false},
+		{"https://github.com:444/", false, false, false, false, false},
+		{"http://github.com/", false, false, false, false, false},
+		{"https://fakegithubusercontent.com/", false, false, false, false, false},
+		{"https://githubusercontent.com.evil.invalid/", false, false, false, false, false},
+		{"https://x.akamaized.net/", false, false, false, false, false},
+		{"https://fakebiligame.net/", false, false, false, false, false},
+		{"https://biligame.com.evil.invalid/", false, false, false, false, false},
+		{"https://cdn.hdslb.com:444/", false, false, false, false, false},
+		{"https://user@dl.hypergryph.com/", false, false, false, false, false},
+	} {
+		r := request(tc.raw)
+		if allowedAPKMetadata(r.URL, "") != tc.apkMetadata || allowedAPK(r.URL, "") != tc.apkFile ||
+			(maaMetadataRedirect(r, []*http.Request{api}) == nil) != tc.maaMetadata ||
+			(panelRedirect(r, []*http.Request{api}) == nil) != tc.panelMetadata ||
+			(panelRedirect(r, []*http.Request{asset}) == nil) != tc.panelFile {
+			t.Errorf("unexpected redirect policy for %s", tc.raw)
+		}
+	}
+	via := []*http.Request{api, api, api, api, api}
+	if panelRedirect(api, via) == nil || maaMetadataRedirect(api, via) == nil {
+		t.Fatal("excess redirects allowed")
+	}
+}
+
 func TestAPKRedirectAndCleanup(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "http://127.0.0.1/secret", 302) }))
 	defer server.Close()
@@ -357,6 +410,100 @@ func TestAPKCheckInstalledAndOffline(t *testing.T) {
 	}
 }
 
+func TestAPKOfflineCacheCannotAuthorizeApply(t *testing.T) {
+	ctx := t.Context()
+	m, source, now := fixture(t)
+	spy := &downloadSpy{Source: source}
+	m.Source = spy
+	probe := &probeInstaller{code: 2}
+	m.Installer = probe
+	if err := m.Check(ctx, "apk"); err != nil {
+		t.Fatal(err)
+	}
+	probe.err = errors.New("offline")
+	if err := m.Apply(ctx, "apk", true); !errors.Is(err, errAPKUnknown) {
+		t.Fatalf("manual apply trusted cached active state: %v", err)
+	}
+	snap, err := m.Status(ctx)
+	if err != nil || snap.APK.Status != "active" || snap.APK.ProbeState != domain.APKUnknown || snap.APK.InstalledVersionCode != 2 {
+		t.Fatal(snap.APK, err)
+	}
+	source.VersionCode = 3
+	*now = now.Add(time.Minute)
+	if err := m.Check(ctx, "apk"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(2 * time.Hour)
+	if err := m.Store.SetSetting(ctx, "panel.settings", `{"maaAutoUpdate":false,"apkAutoUpdate":true}`); err != nil {
+		t.Fatal(err)
+	}
+	m.Tick(ctx)
+	if err := m.Apply(ctx, "apk", false); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = m.Status(ctx)
+	if err != nil || snap.APK.Status != "observing" || snap.APK.ProbeState != domain.APKUnknown ||
+		snap.APK.InstalledVersionCode != 2 || spy.opens != 0 {
+		t.Fatal(snap.APK, spy.opens, err)
+	}
+}
+
+type apkLease struct {
+	onAcquire func()
+	held      bool
+}
+
+func (s *apkLease) AcquireUpdateSlot(context.Context, string) (func(), error) {
+	s.held = true
+	s.onAcquire()
+	return func() { s.held = false }, nil
+}
+
+type updateIncidents struct{ count int }
+
+func (i *updateIncidents) Collect(context.Context, domain.IncidentCollectRequest) (*domain.Incident, error) {
+	i.count++
+	return nil, nil
+}
+
+func TestAPKAbsentAfterLeaseDefersUntilManualInstall(t *testing.T) {
+	ctx := t.Context()
+	m, _, now := fixture(t)
+	incidents := &updateIncidents{}
+	m.Collector = incidents
+	acquired := 0
+	slot := &apkLease{onAcquire: func() {
+		acquired++
+		if err := m.Store.SetSetting(ctx, "sim.installed", "0"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	m.Coordinator = slot
+	if err := m.Check(ctx, "apk"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(2 * time.Hour)
+	if err := m.Apply(ctx, "apk", false); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := m.Status(ctx)
+	if err != nil || acquired != 1 || slot.held || incidents.count != 0 || snap.APK.Status != "observing" ||
+		snap.APK.ProbeState != domain.APKAbsent || snap.APK.LastError != "" || snap.APK.Progress != nil {
+		t.Fatal(snap.APK, acquired, slot.held, incidents.count, err)
+	}
+	if files, err := os.ReadDir(filepath.Join(m.DataDir, "apk-staging")); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+	if err := m.Apply(ctx, "apk", true); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = m.Status(ctx)
+	if err != nil || snap.APK.Status != "active" || snap.APK.ProbeState != domain.APKInstalled ||
+		snap.APK.InstalledVersionCode != 2 || incidents.count != 0 || slot.held {
+		t.Fatal(snap.APK, incidents.count, slot.held, err)
+	}
+}
+
 func TestBilibiliMetadataValidation(t *testing.T) {
 	const good = `{"code":0,"data":{"android_pkg_name":"com.hypergryph.arknights.bilibili","android_pkg_ver":220,"android_download_link":"https://pkg.biligame.com/app.apk","android_pkg_size":2025417108,"android_sign":"cedc7ac14840d6c6f38569007835048f"}}`
 	for _, tc := range []struct{ from, to string }{
@@ -408,7 +555,7 @@ func TestOfficialMAADiscovery(t *testing.T) {
 				t.Fatal(initial, err)
 			}
 			// An explicit check must refresh even a recently cached fallback.
-			if err := os.WriteFile(m.SystemBinary, []byte("#!/bin/sh\nset -eu\ntest \"$*\" = version\necho 'maa-cli v0.7.8'\necho 'MaaCore v6.23.4'\n"), 0700); err != nil {
+			if err := os.WriteFile(m.SystemBinary, []byte("#!/bin/sh\nset -eu\ntest \"$*\" = version\necho 'maa-cli v0.7.8'\necho 'MaaCore 6.23.4'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			if err := m.Check(ctx, "maa"); err != nil {
@@ -516,6 +663,8 @@ esac
 		{"printf 'archive' > cache/", "printf 'archive' > cache/other-", "SHA-256"},
 		{"printf 'archive'", "printf 'corrupt'", "SHA-256"},
 		{"MaaCore v6.24.0", "MaaCore v6.25.0", "版本不匹配"},
+		{"echo 'MaaCore v6.24.0'", "exit 1", "执行 maa version 失败"},
+		{"MaaCore v6.24.0", "unknown", "未输出可识别"},
 		{"global/txwy/resource/", "", "txwy"},
 		{"echo dry-run", "exit 1; echo dry-run", "预检失败"},
 	} {
@@ -881,5 +1030,107 @@ func TestDismissUpdateHistory(t *testing.T) {
 	}
 	if len(st.History) != 2 {
 		t.Fatalf("expected re-updated candidate to reappear in history, got %+v", st.History)
+	}
+}
+
+func TestOfficialAPKSignaturePolicy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	official := androidVerifier(OfficialSource{}, "")
+	if official.Ready() == nil {
+		t.Fatal("missing tools accepted")
+	}
+	tool := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := "echo 'Signer #1 certificate SHA-256 digest: " + strings.Repeat("a", 64) + "'"
+	tool("apksigner", line)
+	tool("aapt", "echo \"package: name='"+PackageName+"' versionCode='2'\"")
+	path := filepath.Join(dir, "test.apk")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	for _, name := range []string{"AndroidManifest.xml", "lib/arm64-v8a/test.so"} {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte("data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = official.Verify(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []AndroidVerifier{
+		androidVerifier(OfficialSource{HTTPSource: HTTPSource{APKURL: "https://example.org"}}, ""),
+		androidVerifier(OfficialSource{}, ":"),
+		androidVerifier(OfficialSource{}, strings.Repeat("b", 64)),
+	} {
+		if _, err = v.Verify(t.Context(), path); err == nil {
+			t.Fatal("unsafe signer accepted")
+		}
+	}
+	for _, body := range []string{"exit 1", line + "\n" + line, "exit 0"} {
+		tool("apksigner", body)
+		if _, err = official.Verify(t.Context(), path); err == nil {
+			t.Fatal("invalid signature accepted")
+		}
+	}
+}
+
+func TestFreshAPKDevice(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		body   string
+		absent bool
+	}{
+		{"echo package:android", true}, {"echo package:android; echo package:" + PackageName, false}, {"exit 1", false}, {"echo error", false},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "adb"), []byte("#!/bin/sh\nif [ \"$4\" = dumpsys ]; then exit 1; fi\n"+tc.body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		code, _, err := (ADBInstaller{}).Installed(t.Context())
+		if (err == nil) != tc.absent || code != 0 {
+			t.Fatal(tc, code, err)
+		}
+	}
+}
+
+func TestAPKFirstInstallRequiresManualApply(t *testing.T) {
+	m, _, now := fixture(t)
+	ctx := t.Context()
+	for _, code := range []string{"2", "0"} {
+		if err := m.Store.SetSetting(ctx, "sim.installed", code); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Check(ctx, "apk"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	*now = now.Add(2 * time.Hour)
+	if err := m.Apply(ctx, "apk", false); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := m.Installer.Installed(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if err := m.Apply(ctx, "apk", true); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := m.Installer.Installed(ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
 	}
 }

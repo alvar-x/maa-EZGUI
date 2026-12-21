@@ -923,6 +923,10 @@ components:
         canRollback: { type: boolean }
         skippedVersions: { type: array, items: { type: string } }
         packageName: { type: string }
+        probeState:
+          type: string
+          enum: [installed, absent, unknown]
+          description: APK 最近一次设备探测结果。unknown 表示尚未确认或 ADB 不可用，版本字段可能来自缓存。
         installedVersionCode: { type: integer }
         installedVersionName: { type: string }
         status: { enum: [idle, discovered, observing, downloading, streaming, verifying, ready, activating, installing, active, failed, rolled_back] }

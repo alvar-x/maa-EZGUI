@@ -44,6 +44,20 @@ type PanelStatus struct {
 	AutoUpdate      bool              `json:"autoUpdate"`
 }
 
+// Match the fixed PATH in maa-ezgui-panel-update-helper.sh, not the service PATH.
+func panelHelperProblem(helper string, dirs ...string) string {
+	info, err := os.Lstat(helper)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return panelHelperHint
+	}
+	for _, dir := range dirs {
+		if _, err := exec.LookPath(filepath.Join(dir, "systemd-run")); err == nil {
+			return ""
+		}
+	}
+	return "缺少 systemd-run，面板自更新不可用，请管理员检查 systemd 安装"
+}
+
 func (m *Manager) panelStatus(ctx context.Context) PanelStatus {
 	m.panelMu.RLock()
 	p := m.panel
@@ -54,10 +68,15 @@ func (m *Manager) panelStatus(ctx context.Context) PanelStatus {
 	p.CurrentVersion = m.PanelVersion
 	p.AutoUpdate, _ = m.policy(ctx, "panel")
 	p.Progress = m.getProgress("panel")
-	info, err := os.Lstat(panelHelperPath)
-	p.HelperAvailable = m.panelHelper != nil || (!m.SimMode && filepath.Clean(m.DataDir) == "/var/lib/maa-ezgui" && err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0)
-	if !p.HelperAvailable && p.Message == "" {
-		p.Message = panelHelperHint
+	problem := panelHelperHint
+	if m.panelHelper != nil {
+		problem = ""
+	} else if !m.SimMode && filepath.Clean(m.DataDir) == "/var/lib/maa-ezgui" {
+		problem = panelHelperProblem(panelHelperPath, "/usr/bin", "/bin")
+	}
+	p.HelperAvailable = problem == ""
+	if !p.HelperAvailable && p.State != "failed" {
+		p.Message = problem
 	}
 	return p
 }
@@ -67,6 +86,24 @@ func (m *Manager) setPanel(ctx context.Context, state, message string) {
 	m.panel.State, m.panel.Message = state, message
 	m.panelMu.Unlock()
 	m.publish(context.WithoutCancel(ctx))
+}
+
+func panelRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 || len(via) > 4 {
+		return http.ErrUseLastResponse
+	}
+	host := officialHost(req.URL)
+	switch officialHost(via[0].URL) {
+	case "api.github.com":
+		if host == "api.github.com" {
+			return nil
+		}
+	case "github.com":
+		if host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com") {
+			return nil
+		}
+	}
+	return http.ErrUseLastResponse
 }
 
 // Release assets redirect to GitHub's signed CDN URLs. Never include these
@@ -81,13 +118,7 @@ func (m *Manager) openPanel(ctx context.Context, raw string) (io.ReadCloser, err
 		client.Transport = m.panelTransport
 	}
 	client.Timeout = 15 * time.Minute
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		u := req.URL
-		if len(via) > 4 || u.Scheme != "https" || u.User != nil || (u.Host != "github.com" && u.Host != "release-assets.githubusercontent.com" && u.Host != "objects.githubusercontent.com") {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}
+	client.CheckRedirect = panelRedirect
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, err
@@ -220,7 +251,7 @@ func (m *Manager) applyPanel(ctx context.Context, force bool) (err error) {
 	}
 	if !p.HelperAvailable {
 		if force {
-			return errors.New(panelHelperHint)
+			return errors.New(p.Message)
 		}
 		return nil
 	}

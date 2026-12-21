@@ -245,7 +245,21 @@ watch(
 )
 
 const maaTrack = computed(() => appState.updateStatus?.maa ?? null)
+const maaVersionLabel = computed(() => {
+  const version = maaTrack.value?.currentVersion || appState.settings?.maaBundleId
+  return version === 'system' ? '系统安装（未读到 Core 版本）' : version || '待检测'
+})
 const apkTrack = computed(() => appState.updateStatus?.apk ?? null)
+const apkPill = computed(() => {
+  const track = apkTrack.value
+  if (track && ['active', 'observing'].includes(track.status) && track.probeState !== 'installed') {
+    return {
+      label: track.probeState === 'absent' ? '待手动安装' : '待确认安装状态',
+      cls: 'bg-[var(--warning-soft)] text-[var(--warning)]',
+    }
+  }
+  return statusPill(track?.status)
+})
 const updateHistory = computed(() => appState.updateStatus?.history ?? [])
 
 function statusPill(status?: string) {
@@ -450,7 +464,7 @@ function fmtGB(bytes?: number) {
         </div>
         <div class="flex items-center gap-2">
           <span class="rounded bg-[var(--bg-surface-hover)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-            当前 MAA Bundle: {{ maaTrack?.currentVersion || appState.settings?.maaBundleId || 'system' }}
+            当前 MAA Bundle: {{ maaVersionLabel }}
           </span>
           <button
             type="button"
@@ -507,7 +521,7 @@ function fmtGB(bytes?: number) {
               <div>
                 <span class="text-[var(--text-muted)]">当前激活版本</span>
                 <div class="mt-0.5 truncate font-mono font-semibold text-[var(--text-primary)]">
-                  {{ maaTrack?.currentVersion || appState.settings?.maaBundleId || 'system' }}
+                  {{ maaVersionLabel }}
                 </div>
               </div>
               <div>
@@ -592,9 +606,9 @@ function fmtGB(bytes?: number) {
                   <h3 class="text-xs font-bold text-[var(--text-primary)]">明日方舟 B 服 APK</h3>
                   <span
                     class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                    :class="statusPill(apkTrack?.status).cls"
+                    :class="apkPill.cls"
                   >
-                    {{ statusPill(apkTrack?.status).label }}
+                    {{ apkPill.label }}
                   </span>
                   <div
                     v-if="isTrackDownloading(apkTrack?.status)"
@@ -614,7 +628,7 @@ function fmtGB(bytes?: number) {
                   </div>
                 </div>
                 <p class="mt-1 text-[11px] text-[var(--text-secondary)]">
-                  1h 延迟流式下载 + 包名/证书/arm64-v8a/versionCode 校验 + adb install -r 覆盖安装后即删
+                  官方源无需手填指纹，仍会验签并检查包名、架构和版本。首次安装需手动确认。
                 </p>
               </div>
               <EzCheckbox v-model="form.apkAutoUpdate" label="自动更新" label-position="left" />
@@ -629,12 +643,12 @@ function fmtGB(bytes?: number) {
                 </div>
               </div>
               <div>
-                <span class="text-[var(--text-muted)]">已安装版本</span>
+                <span class="text-[var(--text-muted)]">{{ apkTrack?.probeState === 'unknown' && apkTrack.installedVersionCode ? '上次检测版本' : '已安装版本' }}</span>
                 <div class="mt-0.5 truncate font-mono font-semibold text-[var(--text-primary)]">
                   {{
                     apkTrack?.installedVersionCode
                       ? `${apkTrack.installedVersionName || ''} (${apkTrack.installedVersionCode})`.trim()
-                      : '未检测'
+                      : apkTrack?.probeState === 'absent' ? '未安装' : '待确认'
                   }}
                 </div>
               </div>
@@ -655,11 +669,15 @@ function fmtGB(bytes?: number) {
                 <span class="font-mono text-[10px] text-[var(--text-muted)]">{{ apkTrack.candidate.status }}</span>
               </div>
               <div
-                v-if="apkTrack.candidate.status === 'observing'"
-                class="mt-1 flex items-center gap-1 text-[10.5px] text-[var(--warning)]"
+                v-if="['observing', 'active'].includes(apkTrack.candidate.status)"
+                class="mt-1 text-[10.5px] text-[var(--warning)]"
               >
-                <Clock class="h-3 w-3" />
-                {{ formatCountdown(apkTrack.candidate.eligibleAt) }}
+                <p v-if="apkTrack.probeState === 'absent'">设备尚未安装 B 服客户端，请点击「立即更新 APK」手动安装。</p>
+                <p v-else-if="apkTrack.probeState !== 'installed'">暂时无法确认安装状态。请启动设备，确认 ADB 连接后再点「检查更新」。</p>
+                <div v-else-if="apkTrack.candidate.status === 'observing' && apkTrack.autoUpdate" class="flex items-center gap-1">
+                  <Clock class="h-3 w-3" />
+                  {{ formatCountdown(apkTrack.candidate.eligibleAt) }}
+                </div>
               </div>
               <p v-if="apkTrack.candidate.error" class="mt-1 text-[10.5px] text-[var(--danger)]">
                 {{ apkTrack.candidate.error }}

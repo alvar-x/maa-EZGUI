@@ -189,7 +189,7 @@ func (d *inspector) android() {
 	d.category = "Android tools"
 	d.version("adb", "adb", "version", fail, "Install Android platform tools.")
 	for _, name := range []string{"aapt", "apksigner"} {
-		d.check(name, d.executable(name), warn, "Available", "Optional tool missing", "Only required for verified Bilibili APK auto-update with MAA_EZGUI_APK_CERT_SHA256.")
+		d.check(name, d.executable(name), warn, "Available", "Optional tool missing", "Required for Bilibili APK installation and updates.")
 	}
 }
 

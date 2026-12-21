@@ -21,34 +21,44 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/maa-ezgui/maa-ezgui/internal/domain"
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
 )
 
 const PackageName = "com.hypergryph.arknights.bilibili"
 const reserve = 256 << 20
 
+const apkMetadataHost = "line1-h5-pc-api.biligame.com"
+
 func allowedAPK(u *url.URL, testOrigin string) bool {
-	if u.User != nil {
-		return false
-	}
-	if testOrigin != "" && u.Scheme+"://"+u.Host == testOrigin {
+	if testOrigin != "" && u.User == nil && u.Scheme+"://"+u.Host == testOrigin {
 		return true
 	}
-	if u.Scheme != "https" || u.Port() != "" && u.Port() != "443" {
-		return false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "line1-h5-pc-api.biligame.com", "pkg.biligame.com", "d.biligame.com", "dl.hdslb.com", "ak.hypergryph.com", "dl.hypergryph.com":
-		return true
+	host := officialHost(u)
+	for _, suffix := range []string{"biligame.com", "biligame.net", "hdslb.com", "hypergryph.com"} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
 	}
 	return false
 }
 
+func openAPK(ctx context.Context, raw, testOrigin string) (io.ReadCloser, error) {
+	return fetchAPK(ctx, raw, testOrigin, allowedAPK)
+}
+
+func allowedAPKMetadata(u *url.URL, testOrigin string) bool {
+	if testOrigin != "" {
+		return u.User == nil && u.Scheme+"://"+u.Host == testOrigin
+	}
+	return officialHost(u) == apkMetadataHost
+}
+
 // Validate the actual socket address after DNS resolution. No environment
 // proxy may re-resolve an APK redirect or bypass these checks.
-func openAPK(ctx context.Context, raw, testOrigin string) (io.ReadCloser, error) {
+func fetchAPK(ctx context.Context, raw, testOrigin string, allowed func(*url.URL, string) bool) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
-	if err != nil || !allowedAPK(req.URL, testOrigin) {
+	if err != nil || !allowed(req.URL, testOrigin) {
 		return nil, errors.New("不受信的 APK 地址")
 	}
 	dial := net.Dialer{Timeout: 10 * time.Second}
@@ -64,7 +74,7 @@ func openAPK(ctx context.Context, raw, testOrigin string) (io.ReadCloser, error)
 		return nil
 	}
 	cl := http.Client{Timeout: 30 * time.Minute, Transport: &http.Transport{DialContext: dial.DialContext, DisableKeepAlives: true, DisableCompression: true}, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) > 5 || !allowedAPK(r.URL, testOrigin) {
+		if len(via) > 5 || !allowed(r.URL, testOrigin) {
 			return errors.New("APK 重定向地址被拒绝")
 		}
 		return nil
@@ -83,11 +93,11 @@ func openAPK(ctx context.Context, raw, testOrigin string) (io.ReadCloser, error)
 var apkVersion = regexp.MustCompile(`mrfz_([0-9]+(?:\.[0-9]+)+)_`)
 
 func (s OfficialSource) discoverAPK(ctx context.Context) (Manifest, error) {
-	origin := "https://line1-h5-pc-api.biligame.com"
+	origin := "https://" + apkMetadataHost
 	if s.testOrigin != "" {
 		origin = s.testOrigin
 	}
-	body, err := openAPK(ctx, origin+"/game/detail/gameinfo?game_base_id=101772", s.testOrigin)
+	body, err := fetchAPK(ctx, origin+"/game/detail/gameinfo?game_base_id=101772", s.testOrigin, allowedAPKMetadata)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -126,7 +136,21 @@ type APKInfo struct {
 type APKVerifier interface {
 	Verify(context.Context, string) (APKInfo, error)
 }
-type AndroidVerifier struct{ CertSHA256 string }
+type AndroidVerifier struct {
+	CertSHA256 string
+	official   bool
+}
+
+func androidVerifier(source Source, pin string) AndroidVerifier {
+	var official bool
+	switch s := source.(type) {
+	case OfficialSource:
+		official = s.APKURL == ""
+	case *OfficialSource:
+		official = s != nil && s.APKURL == ""
+	}
+	return AndroidVerifier{CertSHA256: pin, official: official}
+}
 
 var (
 	signer        = regexp.MustCompile(`(?m)^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})\s*$`)
@@ -140,7 +164,7 @@ func (a AndroidVerifier) pin() string {
 }
 
 func (a AndroidVerifier) Ready() error {
-	if !validHex(a.pin(), sha256.Size) {
+	if (!a.official || a.CertSHA256 != "") && !validHex(a.pin(), sha256.Size) {
 		return errors.New("请配置 B 服签名证书 MAA_EZGUI_APK_CERT_SHA256")
 	}
 	for _, tool := range []string{"apksigner", "aapt"} {
@@ -178,7 +202,7 @@ func (a AndroidVerifier) Verify(ctx context.Context, path string) (APKInfo, erro
 		return info, fmt.Errorf("APK 验签失败: %w", err)
 	}
 	certs := signer.FindAllSubmatch(output, -1)
-	if len(certs) != 1 || !strings.EqualFold(a.pin(), string(certs[0][1])) {
+	if len(certs) != 1 || a.CertSHA256 != "" && !strings.EqualFold(a.pin(), string(certs[0][1])) {
 		return info, errors.New("APK 证书不匹配")
 	}
 	output, err = exec.CommandContext(ctx, "aapt", "dump", "badging", path).Output()
@@ -210,12 +234,26 @@ func (a ADBInstaller) adb(ctx context.Context, args ...string) (string, error) {
 }
 func (a ADBInstaller) Installed(ctx context.Context) (int64, string, error) {
 	out, err := a.adb(ctx, "shell", "dumpsys", "package", PackageName)
-	if err != nil {
-		return 0, "", err
-	}
 	code, name := installedCode.FindStringSubmatch(out), installedName.FindStringSubmatch(out)
-	if len(code) != 2 || len(name) != 2 {
-		return 0, "", errors.New("无法核验已安装 B 服版本")
+	if err != nil || len(code) != 2 || len(name) != 2 {
+		// Only a complete package listing can confirm a fresh device.
+		list, listErr := a.adb(ctx, "shell", "pm", "list", "packages")
+		if listErr != nil {
+			return 0, "", listErr
+		}
+		system := false
+		for _, line := range strings.Fields(list) {
+			if !strings.HasPrefix(line, "package:") || line == "package:"+PackageName {
+				return 0, "", errors.New("无法核验已安装 B 服版本")
+			}
+			if line == "package:android" {
+				system = true
+			}
+		}
+		if system {
+			return 0, "", nil
+		}
+		return 0, "", errors.New("无法核验设备包列表")
 	}
 	n, err := strconv.ParseInt(code[1], 10, 64)
 	return n, name[1], err
@@ -243,7 +281,32 @@ func (a ADBInstaller) Install(ctx context.Context, path string) error {
 	}
 	return nil
 }
-func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manifest) (err error) {
+
+var errAPKUnknown = errors.New("无法确认 B 服安装状态，请检查设备和 ADB 连接后重试")
+
+// Background checks should return quickly even if the device is offline.
+// Once we hold the lease, use the installation deadline for device operations.
+func (m *Manager) probeAPK(ctx context.Context) (domain.APKInstallation, error) {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return m.refreshAPKInstallation(probe)
+}
+
+func (m *Manager) refreshAPKInstallation(ctx context.Context) (domain.APKInstallation, error) {
+	code, name, err := m.Installer.Installed(ctx)
+	if err != nil {
+		// Persist timeouts too, preserving the last known version for display.
+		return domain.APKInstallation{ProbeState: domain.APKUnknown},
+			m.Store.PatchSetting(context.WithoutCancel(ctx), "update.installed", `{"probeState":"unknown"}`)
+	}
+	result := domain.APKInstallation{ProbeState: domain.APKInstalled, VersionCode: code, Version: name}
+	if code == 0 {
+		result = domain.APKInstallation{ProbeState: domain.APKAbsent}
+	}
+	return result, m.write(ctx, "update.installed", result)
+}
+
+func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manifest, manual bool) (err error) {
 	dir := filepath.Join(m.DataDir, "apk-staging")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -294,14 +357,17 @@ func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manif
 	if err := m.Device.BootAndWait(ctx); err != nil {
 		return err
 	}
-	code, name, err := m.Installer.Installed(ctx)
+	installed, err := m.refreshAPKInstallation(ctx)
 	if err != nil {
 		return err
 	}
-	if err := m.write(ctx, "update.installed", Manifest{VersionCode: code, Version: name}); err != nil {
-		return err
+	if installed.ProbeState == domain.APKUnknown {
+		return errAPKUnknown
 	}
-	if info.VersionCode <= code {
+	if installed.ProbeState == domain.APKAbsent && !manual {
+		return m.transition(ctx, c, "observing")
+	}
+	if info.VersionCode <= installed.VersionCode {
 		return errors.New("APK 版本必须高于设备已安装版本")
 	}
 	free, err := m.Installer.FreeBytes(ctx)
@@ -319,15 +385,15 @@ func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manif
 	if err := m.Installer.Install(ctx, apk); err != nil {
 		return err
 	}
-	code, name, err = m.Installer.Installed(ctx)
+	installed, err = m.refreshAPKInstallation(ctx)
 	if err != nil {
 		return err
 	}
-	if code != info.VersionCode {
-		return errors.New("安装后 versionCode 不匹配")
+	if installed.ProbeState == domain.APKUnknown {
+		return errAPKUnknown
 	}
-	if err := m.write(ctx, "update.installed", Manifest{VersionCode: code, Version: name}); err != nil {
-		return err
+	if installed.VersionCode != info.VersionCode {
+		return errors.New("安装后 versionCode 不匹配")
 	}
 	return m.transition(ctx, c, "active")
 }

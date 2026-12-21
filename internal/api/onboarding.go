@@ -11,7 +11,6 @@ import (
 	"github.com/maa-ezgui/maa-ezgui/internal/doctor"
 	"github.com/maa-ezgui/maa-ezgui/internal/domain"
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
-	"github.com/maa-ezgui/maa-ezgui/internal/update"
 )
 
 const onboardingKey = "onboarding.state"
@@ -49,7 +48,7 @@ func (s *Server) handleOnboarding(w http.ResponseWriter, r *http.Request) {
 func (s *Server) onboardingStatus(ctx context.Context) (domain.OnboardingStatus, error) {
 	var result domain.OnboardingStatus
 	var flags map[string]bool
-	var installed update.Manifest
+	var installed domain.APKInstallation
 	for key, dst := range map[string]any{onboardingKey: &flags, "update.installed": &installed} {
 		raw, err := s.cfg.Store.GetSetting(ctx, key)
 		if errors.Is(err, store.ErrNotFound) {
