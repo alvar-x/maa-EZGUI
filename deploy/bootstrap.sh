@@ -11,7 +11,7 @@ binary=''
 workspace=''
 local_stack=0
 if [[ -f $src/install.sh && -f $src/doctor.sh && -f $src/docker-compose.yml ]]; then local_stack=1; fi
-installer=(--skip-doctor --check-devices)
+installer=(--check-devices)
 usage() {
   cat <<'USAGE'
 Usage: bash bootstrap.sh [options]   (standalone or inside deploy/)
@@ -30,7 +30,7 @@ Usage: bash bootstrap.sh [options]   (standalone or inside deploy/)
   -h, --help                Show this help
 USAGE
 }
-die() { echo "Bootstrap aborted: $*" >&2; exit 1; }
+die() { echo "安装中止：$*" >&2; exit 1; }
 while (($#)); do
   case $1 in
     -h|--help) usage; exit 0 ;;
@@ -68,7 +68,7 @@ approved() {
   ((dry || yes)) && return 0
   read -r -p "$1 [y/N] " answer && [[ $answer =~ ^[Yy]([Ee][Ss])?$ ]]
 }
-confirm() { approved "$1" || die 'Cancelled.'; }
+confirm() { approved "$1" || die '已取消。'; }
 show() { printf ' '; printf ' %q' "$@"; printf '\n'; }
 # Standalone entry points read only the listen address, never source the service environment.
 panel_address() {
@@ -180,15 +180,15 @@ configure_install() {
   confirm '确认以上安装选项并继续？'
 }
 configure_install
-echo '2. Base dependencies'
+echo '2. 基础依赖'
 # Probe without writing apt caches or trusting a caller-selected Docker context.
 distro=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' /etc/os-release 2>/dev/null || true)
 case $distro in
   debian|ubuntu) ;;
-  *) echo 'Outside Debian/Ubuntu, install the listed equivalents manually.'; apt=0 ;;
+  *) echo '当前系统不是 Debian 或 Ubuntu，请手动安装对应依赖。'; apt=0 ;;
 esac
 required=() optional=() compose_fallback=0
-for package in zlib1g libgomp1 libstdc++6 libgl1 iproute2 util-linux passwd; do
+for package in zlib1g libatomic1 libgomp1 libstdc++6 libgl1 iproute2 util-linux passwd; do
   if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true) != installed ]]; then
     required+=("$package")
   fi
@@ -207,19 +207,19 @@ if [[ ! -x /usr/bin/sudo ]] || ! command -v visudo >/dev/null; then required+=(s
 [[ -s /etc/ssl/certs/ca-certificates.crt ]] || required+=(ca-certificates)
 python3 -I -B -c 'import tarfile, json' 2>/dev/null || required+=(python3)
 for tool in aapt apksigner; do command -v "$tool" >/dev/null || optional+=("$tool"); done
-echo "Missing required packages: ${required[*]:-none}"
-echo "Additional packages if available: ${optional[*]:-none}"
+echo "缺少的必需软件包：${required[*]:-无}"
+echo "可选软件包（软件源提供时安装）：${optional[*]:-无}"
 available() {
   LC_ALL=C apt-cache -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= policy "$1" 2>/dev/null |
     awk '$1=="Candidate:" && $2!="(none)" {ok=1} END {exit !ok}'
 }
 if ((!apt)); then
-  echo 'Skipping apt.'
+  echo '已跳过 APT 安装。'
   if [[ " ${required[*]} " == *' docker-compose-plugin '* ]]; then
-    echo 'Docker Engine and Compose plugin: https://docs.docker.com/engine/install/'
+    echo 'Docker 引擎和 Compose 插件安装说明： https://docs.docker.com/engine/install/'
   fi
 elif ((${#required[@]} + ${#optional[@]})); then
-  confirm 'Refresh apt indexes and install the selected missing dependencies?'
+  confirm '更新 APT 软件包索引并安装上述缺失的依赖？'
   show apt-get update
   if ((!dry)); then apt-get update; fi
   packages=()
@@ -237,7 +237,7 @@ elif ((${#required[@]} + ${#optional[@]})); then
     packages+=("$pkg")
   done
   for pkg in "${optional[@]}"; do
-    if available "$pkg"; then packages+=("$pkg"); else echo "Optional package unavailable: $pkg"; fi
+    if available "$pkg"; then packages+=("$pkg"); else echo "软件源未提供此可选包，已跳过：$pkg"; fi
   done
   if ((${#packages[@]})); then
     show DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${packages[@]}"
@@ -288,6 +288,42 @@ verify() {
   [[ $1 =~ ^[a-fA-F0-9]{64}$ ]] && printf '%s  %s\n' "$1" "$2" | sha256sum --check --status -
 }
 
+# A broken local plugin takes precedence even after installing the APT package.
+compose_ready() {
+  env -i PATH=/usr/bin:/bin HOME=/root /usr/bin/docker compose version
+}
+if ((apt && !dry)); then
+  if compose_ready >/dev/null 2>&1; then
+    compose_fallback=0
+  else
+    compose_fallback=1
+    echo 'Compose v2 仍不可用，将尝试安装已校验的官方插件。'
+  fi
+fi
+replace_compose() (
+  local dir=${plugin%/*} staged backup path mode
+  for path in /usr /usr/local /usr/local/lib /usr/local/lib/docker "$dir"; do
+    [[ ! -L $path ]] || die "插件目录不能是符号链接：$path"
+    [[ -e $path ]] || continue
+    [[ -d $path && $(stat -c %u -- "$path") == 0 ]] || die "插件目录不安全：$path"
+    mode=$(stat -c %a -- "$path")
+    (( (8#$mode & 8#022) == 0 )) || die "插件目录可被其他用户写入：$path"
+  done
+  umask 022
+  mkdir -p -- "$dir"
+  if [[ -e $plugin || -L $plugin ]]; then
+    [[ -f $plugin && ! -L $plugin && $(stat -c %u -- "$plugin") == 0 ]] ||
+      die '仅可替换 root 拥有的普通 Compose 插件文件。'
+    backup=$(mktemp "$dir/.docker-compose.backup.XXXXXXXX")
+    cp -p -- "$plugin" "$backup"
+    echo "已备份原有 Compose 插件至 $backup"
+  fi
+  staged=$(mktemp "$dir/.docker-compose.XXXXXXXX")
+  trap 'rm -f -- "$staged"' EXIT
+  install -m 0755 "$workspace/compose" "$staged"
+  mv -Tf -- "$staged" "$plugin"
+)
+
 # Debian 12 may offer only docker-compose v1. Use a system plugin so
 # the restricted Docker helper sees it even with an empty environment.
 if ((compose_fallback)); then
@@ -298,15 +334,14 @@ if ((compose_fallback)); then
   plugin=/usr/local/lib/docker/cli-plugins/docker-compose
   confirm '安装 Docker 官方 Compose v2.40.3 插件？'
   if ((!dry)); then
-    [[ ! -e $plugin && ! -L $plugin ]] || die '存在不可用的 Compose 插件，保留原文件。'
     temp_dir
     download "https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-$cpu" "$workspace/compose"
     verify "$sum" "$workspace/compose" || die 'Compose 校验失败'
-    install -D -m 0755 "$workspace/compose" "$plugin"
+    replace_compose
   fi
 fi
 if ((!dry)); then
-  env -i PATH=/usr/bin:/bin HOME=/root /usr/bin/docker compose version || die 'Compose 插件不可用'
+  compose_ready || die 'Compose 插件不可用'
   if ! systemctl is-active --quiet docker.service || ! systemctl is-enabled --quiet docker.service; then
     confirm '启用并启动本机 Docker 服务？'
     systemctl enable --now docker.service
@@ -377,7 +412,7 @@ if ((dry)); then
     echo '验证 sudoers，安装受限 helper，启动面板并检查 /health/ready。'
   fi
 else
-  snapshot || die '请先解决体检失败项。'
+  # install.sh runs the mandatory preflight after repairing safe mode drift.
   confirm '安装参考栈并启动面板服务？'
   env -i PATH="$PATH" bash "$src/install.sh" "${installer[@]}"
 fi
@@ -413,8 +448,13 @@ maa_data_ready() {
   [[ -x /usr/local/bin/maa && -s $data/lib/libMaaCore.so &&
      ( -s $data/resource/tasks/tasks.json || -s $data/resource/tasks.json ) ]]
 }
-if ((prepare_maa)) && [[ ! -x /var/lib/maa-ezgui/maa/current/bin/maa ]] && ! maa_data_ready; then
-  prepare_cli
+if ((prepare_maa)) && [[ ! -x /var/lib/maa-ezgui/maa/current/bin/maa ]]; then
+  if ! maa_data_ready; then prepare_cli; fi
+  if ((!dry)); then
+    (cd /var/lib/maa-ezgui && timeout 15s sudo -u maa-ezgui env HOME=/var/lib/maa-ezgui /usr/local/bin/maa version |
+      LC_ALL=C grep -Ei '^[[:space:]]*MaaCore[[:space:]]*:?[[:space:]]*v?[0-9]+([.][0-9]+)+([-+][0-9A-Za-z.-]+)?[[:space:]]*$') ||
+      echo '警告：无法读取 MaaCore 版本，将继续安装。请检查运行库（含 libatomic1）和服务账号数据目录，再运行 maa version。' >&2
+  fi
 fi
 
 # Match the restricted helper's working directory and isolated environment.
@@ -429,17 +469,17 @@ if ((pull)); then
 fi
 if ((start)); then
   show "${compose[@]}" up -d redroid
-  confirm 'Start privileged Redroid for first-time setup?'
+  confirm '是否立即启动特权 Redroid 容器进行首次设置？'
   if ((!dry)); then run_compose up -d redroid; fi
 else
-  echo 'Leave Redroid on demand (restart: "no").'
+  echo 'Redroid 保持按需启动（restart: "no"）。'
 fi
 
-echo '4. Read-only verification'
+echo '4. 只读检查'
 status=0
 if ((dry)); then
   show bash deploy/doctor.sh --standalone
-  echo 'Dry run complete. No changes made.'
+  echo '预演完成，未修改系统。'
 else
   snapshot || status=1
   for addr in $(hostname -I); do
@@ -451,12 +491,12 @@ else
   done
 fi
 cat <<NEXT
-After the panel starts:
-  1. Visit http://$panel (or your trusted host address) and set the admin password.
+面板启动后：
+  1. 访问 http://$panel 或可信主机地址，设置管理员密码。
   2. 按「总览」中的首次使用引导检查环境，打开虚拟机和投屏。
-     Keep ADB on 127.0.0.1:5555 and the screen upstream on 127.0.0.1:8000.
-  3. Install a trusted Arknights APK, log in once and test a single MAA run.
+     保持 ADB 绑定到 127.0.0.1:5555，投屏上游绑定到 127.0.0.1:8000。
+  3. 安装可信来源的明日方舟 APK，登录后测试一次 MAA 任务。
   4. 在「任务与排程」应用生效序列，面板会自动按时运行。
 NEXT
-echo 'Troubleshooting and redacted Issue reports: docs/TROUBLESHOOTING.md'
+echo '排障与 Issue 报告脱敏说明：docs/TROUBLESHOOTING.md'
 exit "$status"

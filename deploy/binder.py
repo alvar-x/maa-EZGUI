@@ -33,7 +33,8 @@ def ensure_fs(root):
             raise RuntimeError(f"拒绝覆盖非空目录 {root}")
         run("mount", "-t", "binder", "binder", str(root))
     run("findmnt", "-n", "-M", str(root), "-t", "binder")
-    with (root / "binder-control").open("rb+") as control:
+    # Buffered read-write streams require seek support; binder-control only needs ioctl.
+    with (root / "binder-control").open("rb+", buffering=0) as control:
         for name in NAMES:
             path = root / name
             if not path.exists():

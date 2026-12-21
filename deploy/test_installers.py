@@ -96,7 +96,7 @@ pct() { [[ $4 == --hostname && $5 == maa-test ]]; umask; mkdir ct; }
         # Run the real argument parser and questions, excluding all host operations.
         source = (HERE / "bootstrap.sh").read_text()
         plan = source[:source.index("echo '1. 主机预检")] + "archive=test.tar.gz\n"
-        plan += source[source.index("choose_step()"):source.index("echo '2. Base dependencies")]
+        plan += source[source.index("choose_step()"):source.index("# Probe without writing apt caches")]
         plan += 'echo "$apt:$build_screen:$prepare_maa:$pull:$start ${installer[*]}"'
         def run(args, answers):
             return subprocess.run(["bash", "-c", plan, "/bootstrap.sh", *args],
@@ -136,6 +136,79 @@ dpkg-query() { return 1; }
                 env={"candidate": candidate}, text=True)
             self.assertEqual(result.splitlines()[-1], expected)
 
+    def test_compose_shadow_recovery(self):
+        source = (HERE / "bootstrap.sh").read_text()
+        block = source[source.index("compose_ready()"):source.index("  if ! systemctl is-active --quiet docker.service")]
+        block = block.replace("/usr/local/lib/docker/cli-plugins", "$PWD/plugins").replace("/usr", "$PWD/usr")
+        script = """
+set -euo pipefail
+apt=1 dry=0 compose_fallback=0 arch=amd64 cpu=x86_64 workspace=$PWD
+die() { exit 1; }
+env() { grep -qx verified plugins/docker-compose; }
+stat() { if [[ $2 == %u ]]; then echo 0; else command stat "$@"; fi; }
+temp_dir() { :; }
+confirm() { echo confirmed; }
+download() { echo verified > "$2"; }
+verify() { [[ $valid == 1 && $(cat "$2") == verified ]]; }
+""" + block + "fi"
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp) / "plugins/docker-compose"
+            plugin.parent.mkdir(mode=0o755)
+            plugin.write_text("broken")
+            def run(valid):
+                return subprocess.run(["bash", "-c", script], cwd=tmp, text=True, capture_output=True,
+                                      env={"valid": str(valid)})
+            self.assertNotEqual(run(0).returncode, 0)
+            self.assertEqual(list(plugin.parent.iterdir()), [plugin])
+            self.assertEqual(plugin.read_text(), "broken")
+            plugin.rename(plugin.with_name("old"))
+            plugin.symlink_to("old")
+            self.assertNotEqual(run(1).returncode, 0)
+            self.assertTrue(plugin.is_symlink())
+            plugin.unlink()
+            plugin.with_name("old").rename(plugin)
+            result = run(1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("confirmed", result.stdout)
+            self.assertEqual(plugin.read_text().strip(), "verified")
+            self.assertEqual([p.read_text() for p in plugin.parent.glob(".docker-compose.backup.*")], ["broken"])
+            self.assertNotIn("confirmed", run(1).stdout)
+
+    def test_missing_systemd_run_warns(self):
+        source = (HERE / "install.sh").read_text()
+        self.assertNotIn("systemd-run", source[source.index("for tool in "):source.index("do\n  command -v")])
+        check = source[source.index("if ! PATH=/usr/bin:/bin command -v systemd-run"):source.index("[[ -x /usr/bin/docker")]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-eu", "-c", check.replace("/usr/bin:/bin", tmp)],
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("systemd-run", result.stderr)
+            self.assertIn("继续安装", result.stderr)
+
+    def test_managed_permissions(self):
+        source = (HERE / "install.sh").read_text()
+        block = source[source.index("trusted() {"):source.index("units=(")]
+        script = """
+set -eu
+die() { exit 1; }
+stat() { if [[ $2 == %u ]]; then echo "$owner"; else command stat "$@"; fi; }
+install() { shift 4; command install "$@"; }
+""" + block + 'normalize_managed ./helper 755'
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "helper"
+            helper.write_text("original")
+            def run(owner):
+                return subprocess.run(["bash", "-c", script], cwd=tmp, env={"owner": str(owner)}, capture_output=True)
+            helper.chmod(0o664)
+            self.assertNotEqual(run(0).returncode, 0)
+            helper.chmod(0o640)
+            self.assertNotEqual(run(1000).returncode, 0)
+            self.assertEqual(run(0).returncode, 0)
+            self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(helper.read_text(), "original")
+            helper.rename(helper.with_name("target"))
+            helper.symlink_to("target")
+            self.assertNotEqual(run(0).returncode, 0)
+
     def test_maa_partial_install(self):
         source = (HERE / "bootstrap.sh").read_text()
         self.assertEqual(source.count("maa --batch install --force stable --test-time 0"), 2)
@@ -143,7 +216,9 @@ dpkg-query() { return 1; }
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder)
             check = check.replace("/usr/local/bin/maa", "./maa").replace("/var/lib/maa-ezgui/maa", "./managed")
-            script = 'set -eu; prepare_maa=1; data=.; prepare_cli() { echo retry; }; ' + check
+            self.assertIn("libatomic1", source)
+            check = check.replace("cd /var/lib/maa-ezgui", "cd .")
+            script = 'set -eu; dry=1; prepare_maa=1; data=.; prepare_cli() { echo retry; }; ' + check
             def run():
                 return subprocess.check_output(["bash", "-c", script], cwd=data, text=True).strip()
             (data / "maa").touch(mode=0o755)
@@ -155,6 +230,17 @@ dpkg-query() { return 1; }
             (data / "resource/tasks/tasks.json").write_text("{}")
             self.assertEqual(run(), "")
 
+            probe = 'set -o pipefail; timeout() { echo "$version"; return "$rc"; }; ' + script.replace("dry=1", "dry=0")
+            for version, rc, warn in [("MaaCore v6.23.5", 0, False), ("  maacore : V6.2-rc.1 ", 0, False),
+                                      ("MaaCore:6.2+build.7", 0, False), ("MaaCore v6.2 garbage", 0, True),
+                                      ("maa-cli v0.7.8", 0, True), ("MaaCore v6.23.5", 1, True)]:
+                result = subprocess.run(["bash", "-c", probe], cwd=data, env={"version": version, "rc": str(rc)},
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("警告" in result.stderr, warn, version)
+                if warn:
+                    self.assertIn("libatomic1", result.stderr)
+                    self.assertIn("maa version", result.stderr)
             (data / "maa").unlink()
             self.assertEqual(run(), "retry")
             managed = data / "managed/current/bin/maa"
@@ -194,7 +280,9 @@ dpkg-query() { return 1; }
 
     def test_install_cli_and_readiness(self):
         source = (HERE / "install.sh").read_text()
-        address = source[source.index("panel_address() {"):source.index("if ((doctor)); then")]
+        address = source[source.index("panel_address() {"):source.index("preflight() {")]
+        trusted = source[source.index("trusted() {"):source.index("normalize_managed() {")]
+        check = source[source.index("check_cli() {"):source.index("if [[ -e /usr/local/bin/maa-ezgui")]
         finish = source[source.index("if [[ ! -d /usr/local/bin ]]"):]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -203,15 +291,25 @@ dpkg-query() { return 1; }
             script = """
 set -eu
 root=$PWD
+die() { echo "$1" >&2; exit 1; }
+stat() { if [[ $2 == %u ]]; then echo 0; else command stat "$@"; fi; }
 chown() { [[ $1 == -h && $2 == root:root ]]; }
 systemctl() { :; }
 curl() { echo "$@" >&2; echo 200; }
-""" + address.replace("/etc/maa-ezgui/environment", "./environment") + finish.replace("/usr/local/bin", "./bin")
+""" + trusted + check + address.replace("/etc/maa-ezgui/environment", "./environment") + finish.replace("/usr/local/bin", "./bin")
+            cli = root / "bin/maa-ezgui"
+            cli.write_bytes(b"legacy")
+            cli.chmod(0o755)
+            (root / "backups").symlink_to(root / "bin")
+            self.assertNotEqual(subprocess.run(["bash", "-c", script], cwd=tmp, capture_output=True).returncode, 0)
+            self.assertEqual(cli.read_bytes(), b"legacy")
+            (root / "backups").unlink()
             for _ in range(2):
                 result = subprocess.run(["bash", "-c", script], text=True, cwd=tmp,
                                         capture_output=True, check=True, timeout=3)
                 self.assertIn("http://127.0.0.1:9123/health/ready", result.stderr)
-                self.assertEqual((root / "bin/maa-ezgui").readlink(), root / "current/maa-ezgui")
+                self.assertEqual(cli.readlink(), root / "current/maa-ezgui")
+                self.assertEqual([f.read_bytes() for f in (root / "backups").iterdir()], [b"legacy"])
 
     def test_deploy_health_bypasses_proxy(self):
         source = (HERE / "deploy.sh").read_text()
@@ -242,6 +340,18 @@ curl() { echo "$@" >&2; }
                 result = subprocess.run(["python3", "-I", "-B", "-", exe], text=True,
                                         input=check, capture_output=True)
                 self.assertEqual(result.returncode == 0, machine == 62)
+
+    def test_nonseekable_binder_control(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            os.mkfifo(root / "binder-control")
+            with mock.patch.object(Path, "read_text", return_value="nodev binder"), \
+                    mock.patch.object(Path, "is_mount", return_value=True), \
+                    mock.patch.object(Path, "is_char_device", return_value=True), \
+                    mock.patch.object(binder, "run"), mock.patch.object(binder.fcntl, "ioctl") as ioctl:
+                binder.ensure_fs(root)
+            self.assertEqual(ioctl.call_count, len(binder.NAMES))
+            self.assertTrue(ioctl.call_args.args[0].closed)
 
     def test_private_devices(self):
         root = Path("/dev/maa-ezgui-binder-221")

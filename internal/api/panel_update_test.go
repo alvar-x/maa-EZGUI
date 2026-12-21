@@ -38,8 +38,17 @@ func TestPanelUpdateRoutesAndPolicy(t *testing.T) {
 	request("PUT", "policy", "{}", 400)
 	request("PUT", "policy", `{"panelAutoUpdate":true}`, 200)
 	var snap update.UpdateStatusSnapshot
-	if err = json.Unmarshal([]byte(request("GET", "status", "", 200)), &snap); err != nil || !snap.Panel.AutoUpdate || snap.Panel.CurrentVersion != "v1" || snap.Panel.HelperAvailable || snap.MAA.AutoUpdate || !snap.APK.AutoUpdate {
+	if err = json.Unmarshal([]byte(request("GET", "status", "", 200)), &snap); err != nil || !snap.Panel.AutoUpdate || snap.Panel.CurrentVersion != "v1" || snap.Panel.HelperAvailable || snap.MAA.AutoUpdate || !snap.APK.AutoUpdate || snap.APK.ProbeState != "unknown" {
 		t.Fatal(snap, err)
+	}
+	for _, tc := range []struct{ code, state string }{{"0", "absent"}, {"1", "installed"}} {
+		if err := st.SetSetting(ctx, "sim.installed", tc.code); err != nil {
+			t.Fatal(err)
+		}
+		body := request("POST", "apk/check", "{}", 200)
+		if !strings.Contains(body, `"probeState":"`+tc.state+`"`) {
+			t.Fatal(body)
+		}
 	}
 	if ps := s.loadSettings(ctx); !ps.PanelAutoUpdate || ps.WebhookURL != "https://example.org/private" {
 		t.Fatal("unexpected settings")

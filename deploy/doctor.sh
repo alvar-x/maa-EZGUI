@@ -133,7 +133,7 @@ echo '[Android tools]'
 version adb fail 'Install Android platform tools.' adb version
 for tool in aapt apksigner; do
   if command -v "$tool" >/dev/null; then result pass "$tool" 'Available'
-  else result warn "$tool" 'Only required for verified Bilibili APK auto-update with MAA_EZGUI_APK_CERT_SHA256.'; fi
+  else result warn "$tool" 'Required for Bilibili APK installation and updates.'; fi
 done
 echo '[MAA CLI and bundle]'
 version maa.cli warn 'Check the system maa-cli installation or configure a managed bundle.' "$maa" --version

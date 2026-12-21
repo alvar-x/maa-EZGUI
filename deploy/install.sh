@@ -72,7 +72,8 @@ panel_address() {
   printf '%s:%s\n' "$host" "$port"
 }
 panel=$(panel_address /etc/maa-ezgui/environment)
-if ((doctor)); then
+preflight() {
+  ((doctor)) || return 0
   echo 'Read-only preflight'
   # Use the shipped checks even if an older binary is present. Never run a
   # caller-supplied MAA_EZGUI_MAA_BIN or contact a configured remote endpoint.
@@ -80,8 +81,9 @@ if ((doctor)); then
     if ((!dry)); then die 'Resolve failed preflight checks before installing.'; fi
     echo 'Warning: resolve failed checks before installation.'
   fi
-fi
+}
 if ((dry)); then
+  preflight
   echo 'Dry run only. No files or services will be changed.'
   echo 'Check Docker Engine, Compose, adb, systemd, visudo and trusted paths.'
   echo 'Ensure the maa-ezgui system user and group exist without docker membership.'
@@ -97,9 +99,12 @@ if ((dry)); then
   exit 0
 fi
 
-for tool in python3 adb curl systemctl systemd-run sha256sum sudo visudo getent groupadd useradd nologin flock; do
+for tool in python3 adb curl systemctl sha256sum sudo visudo getent groupadd useradd nologin flock; do
   command -v "$tool" >/dev/null || die "Missing required tool: $tool"
 done
+if ! PATH=/usr/bin:/bin command -v systemd-run >/dev/null; then
+  echo '警告：未找到 systemd-run，面板自更新不可用，继续安装。' >&2
+fi
 [[ -x /usr/bin/docker && -x /usr/bin/sudo ]] || die 'The helper requires /usr/bin/docker and /usr/bin/sudo.'
 local_docker() { env -i PATH=/usr/bin:/bin HOME=/root /usr/bin/docker "$@"; }
 local_docker compose version >/dev/null 2>&1 || die 'Install the Docker Compose plugin.'
@@ -117,6 +122,19 @@ trusted() {
   perm=$(stat -c %a -- "$path")
   (( (8#$perm & 8#022) == 0 )) || die "Group/world-writable path: $path"
 }
+normalize_managed() {
+  local path=$1 mode=$2 tmp
+  trusted "$path"
+  [[ -e $path ]] || return 0
+  [[ -f $path ]] || die "Expected regular file at $path"
+  [[ $(stat -c %g:%a -- "$path") != "0:$mode" ]] || return 0
+  # Replace this directory entry only, even if the old file has hard links.
+  tmp=$(mktemp "${path%/*}/.maa-ezgui.XXXXXXXX")
+  if ! install -o root -g root -m "$mode" -- "$path" "$tmp" || ! mv -Tf -- "$tmp" "$path"; then
+    rm -f -- "$tmp"
+    die "无法修正文件权限：$path"
+  fi
+}
 units=(maa-ezgui.service)
 for path in /usr /usr/local /usr/local/bin /opt "$root" "$root"/{helpers,helpers/docker,helpers/panel-update,releases,deploy.lock} /srv /srv/stacks "$compose" \
   "$compose"/{data,docker-compose.yml,Dockerfile.ws-scrcpy,.env,.env.example} \
@@ -124,8 +142,14 @@ for path in /usr /usr/local /usr/local/bin /opt "$root" "$root"/{helpers,helpers
   /etc/systemd/system "${units[@]/#//etc/systemd/system/}"; do
   trusted "$path"
 done
+check_cli() {
+  trusted "$1"
+  [[ -f $1 ]] || die "Expected regular file at $1"
+  trusted "$root/backups"
+  [[ ! -e $root/backups || -d $root/backups ]] || die "Expected directory at $root/backups"
+}
 if [[ -e /usr/local/bin/maa-ezgui && ! -L /usr/local/bin/maa-ezgui ]]; then
-  die 'Refusing to replace an existing non-symlink at /usr/local/bin/maa-ezgui.'
+  check_cli /usr/local/bin/maa-ezgui
 fi
 for path in "$compose"/{compose,docker-compose}{,.override}.{yaml,yml}; do
   if [[ $path != "$compose/docker-compose.yml" && ( -e $path || -L $path ) ]]; then
@@ -161,6 +185,12 @@ if [[ -n $binary ]]; then
     [[ -x $release/maa-ezgui ]] && cmp -s -- "$binary" "$release/maa-ezgui" || die 'Release exists with different contents. Choose a new --version.'
   fi
 fi
+
+normalize_managed "$root/helpers/docker" 755
+normalize_managed "$root/helpers/panel-update" 755
+normalize_managed /etc/sudoers.d/maa-ezgui 440
+for unit in "${units[@]}"; do normalize_managed "/etc/systemd/system/$unit" 644; done
+preflight
 
 getent group maa-ezgui >/dev/null || groupadd --system maa-ezgui
 if ! getent passwd maa-ezgui >/dev/null; then
@@ -261,8 +291,21 @@ if [[ ! -x $root/current/maa-ezgui ]]; then
   exit 0
 fi
 if [[ ! -d /usr/local/bin ]]; then install -d -o root -g root -m 0755 /usr/local/bin; fi
-ln -sfnT "$root/current/maa-ezgui" /usr/local/bin/maa-ezgui
-chown -h root:root /usr/local/bin/maa-ezgui
+cli=/usr/local/bin/maa-ezgui
+if [[ -e $cli && ! -L $cli ]]; then
+  check_cli "$cli"
+  [[ -d $root/backups ]] || mkdir -m 0700 -- "$root/backups"
+  backup=$(mktemp "$root/backups/maa-ezgui.XXXXXXXX")
+  cp -p -- "$cli" "$backup"
+  echo "已备份原有命令至 $backup"
+fi
+link_dir=$(mktemp -d /usr/local/bin/.maa-ezgui.XXXXXXXX)
+trap 'rm -f -- "$link_dir/cli"; rmdir -- "$link_dir"' EXIT
+ln -s "$root/current/maa-ezgui" "$link_dir/cli"
+chown -h root:root "$link_dir/cli"
+mv -Tf -- "$link_dir/cli" "$cli"
+rmdir -- "$link_dir"
+trap - EXIT
 systemctl enable --now maa-ezgui.service
 ready=0
 for _ in {1..20}; do

@@ -86,7 +86,7 @@ watch(
               </button>
               <button type="button" class="ez-press" :disabled="busy" @click="refresh({ arknightsInstalled: true })">我已安装</button>
               <p v-if="showInstall" class="basis-full pt-1">
-                首次安装可在「屏幕」上传可信的 B 服 APK，再通过投屏打开安装包。已有客户端可在「设置」中使用 B 服 APK 更新，需先配置签名证书指纹。
+                首次安装可在「设置」中检查 B 服 APK 更新并点击「立即更新 APK」，也可在「屏幕」上传可信 APK。官方下载无需手填证书指纹。
               </p>
             </template>
             <template v-else-if="step.actionKind === 'login'">

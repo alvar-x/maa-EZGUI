@@ -237,13 +237,13 @@ TZ=Asia/Shanghai
 
 状态机：`DISCOVER → OBSERVE (1h) → STREAM → VERIFY → WAIT_IDLE → PREPARE_DEVICE → INSTALL → VERIFY_INSTALLED → CLEANUP`
 
-1. 独立开关控制；发现新版本后观察 1 小时（仅保存元数据，不提前占盘）；
+1. 自动更新仅适用于已确认安装的设备，发现新版本后观察 1 小时。ADB 不可用时保留上次版本供展示，暂停自动下载。确认未安装时由用户手动发起首次安装。
 2. 检查 `/var/lib/maa-ezgui/apk-staging/` 所在分区剩余空间（至少满足 `max_apk_bytes + 安全余量`）；
-3. 白名单域名流式 HTTPS 下载至私有 `.part` 文件并实时计算 SHA-256；
+3. 通过白名单域名流式 HTTPS 下载至私有 `.part` 文件，核对文件大小和摘要。内置 B 服官方源使用哔哩哔哩提供的 MD5 检查传输完整性，MD5 无法证明签名者身份。
 4. 严格静态验真（Android 工具链）：
-   - `apksigner verify --verbose --print-certs` 验证签名有效且证书指纹匹配 CT-B 已有合法安装钉选的 B 服签名者；
+   - Android 原生工具 `apksigner verify --verbose --print-certs` 验证 APK 签名并要求单一签名者。官方源可选固定签名证书 SHA-256 指纹，自定义清单必须固定指纹。配置后均严格比对。
    - 核验包名、`arm64-v8a` ABI 存在、`versionCode` 严格大于已安装版本；
-5. 切入 `UPDATING` 独占态 → 确保 Redroid 与 ADB 就绪 → 检查容器 `/data` 剩余空间 → 执行 `adb -s 127.0.0.1:5555 install -r <verified.apk>`（**绝不执行 `uninstall` 或清数据**）；
+5. 切入 `UPDATING` 独占态 → 确保 Redroid 与 ADB 就绪 → 检查容器 `/data` 剩余空间 → 执行 `adb -s 127.0.0.1:5555 install -r <verified.apk>`。覆盖升级时 Android 还会检查新旧签名兼容性。若自动更新在取得设备租约后发现游戏已卸载，候选包退回观察状态，等待手动安装。全程不卸载应用或清除数据。
 6. 核验设备已安装 `versionCode` 升级成功；
 7. **无条件立即清理（不留旧包）**：无论安装成功、失败还是取消，立即删除 `apk-staging/` 中临时 APK 文件，SQLite 仅记录版本/哈希/结果审计日志；服务启动时自带清理器回收异常断电遗留的 `.part` 文件。
 
