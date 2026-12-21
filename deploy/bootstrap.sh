@@ -70,7 +70,21 @@ approved() {
 }
 confirm() { approved "$1" || die 'Cancelled.'; }
 show() { printf ' '; printf ' %q' "$@"; printf '\n'; }
-snapshot() { env -i PATH="$PATH" bash "$src/doctor.sh" --standalone; }
+# Standalone entry points read only the listen address, never source the service environment.
+panel_address() {
+  local line host=0.0.0.0 port=8088
+  if [[ -f $1 && -r $1 ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ $line =~ ^[[:space:]]*MAA_EZGUI_LISTEN[[:space:]]*=[[:space:]]*[\"\']?(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]*):([0-9]{1,5})[\"\']?[[:space:]]*$ ]]; then
+        host=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
+      fi
+    done < "$1"
+  fi
+  case $host in ''|0.0.0.0) host=${2:-127.0.0.1} ;; '[::]') host='[::1]' ;; esac
+  printf '%s:%s\n' "$host" "$port"
+}
+panel=$(panel_address /etc/maa-ezgui/environment)
+snapshot() { env -i PATH="$PATH" bash "$src/doctor.sh" --standalone --listen "$panel"; }
 
 echo '1. 主机预检（只读）'
 hard=0
@@ -429,12 +443,16 @@ if ((dry)); then
 else
   snapshot || status=1
   for addr in $(hostname -I); do
-    if [[ $addr =~ ^[0-9.]+$ ]]; then echo "面板候选地址（请选择可信局域网）：http://$addr:8088"; break; fi
+    if [[ $addr =~ ^[0-9.]+$ ]]; then
+      candidate=$(panel_address /etc/maa-ezgui/environment "$addr")
+      if [[ $candidate != "$panel" ]]; then echo "面板候选地址（请选择可信局域网）：http://$candidate"; fi
+      break
+    fi
   done
 fi
-cat <<'NEXT'
+cat <<NEXT
 After the panel starts:
-  1. Visit http://localhost:8088 (or your trusted host address) and set the admin password.
+  1. Visit http://$panel (or your trusted host address) and set the admin password.
   2. 按「总览」中的首次使用引导检查环境，打开虚拟机和投屏。
      Keep ADB on 127.0.0.1:5555 and the screen upstream on 127.0.0.1:8000.
   3. Install a trusted Arknights APK, log in once and test a single MAA run.

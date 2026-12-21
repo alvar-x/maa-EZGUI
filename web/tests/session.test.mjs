@@ -29,6 +29,20 @@ async function fixture(t) {
   return { ...state, api, ApiError, tick, clear, events, emit }
 }
 
+test('unreachable auth status waits for a successful retry before showing setup or login', async t => {
+  const { api, appState, refreshAuth } = await fixture(t)
+  appState.auth.authenticated = false
+  api.authStatus = async () => { throw new TypeError('offline') }
+  await refreshAuth()
+  assert.equal(appState.authLoading, false)
+  assert.equal(appState.authStatusError, true)
+  assert.equal(appState.auth.initialized, false)
+  api.authStatus = async () => ({ initialized: true, authenticated: false, authDisabled: false })
+  await refreshAuth()
+  assert.equal(appState.authStatusError, false)
+  assert.equal(appState.auth.initialized, true)
+})
+
 const lease = { leaseId: 'first', gameStarted: false, expiresAt: 100 }
 
 test('late heartbeat success and failure cannot revive a released lease or stop a replacement', async t => {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -28,6 +29,7 @@ const (
 
 var (
 	panelRepoPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	gitDescribeSuffix   = regexp.MustCompile(`-[0-9]+-g[0-9a-fA-F]+$`)
 	panelVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
@@ -101,6 +103,13 @@ func (m *Manager) openPanel(ctx context.Context, raw string) (io.ReadCloser, err
 	return resp.Body, nil
 }
 
+// git describe suffixes identify local commits and working tree changes,
+// not prereleases of the base tag. Preserve real prerelease identifiers.
+func panelUpgradeAvailable(current, latest string) bool {
+	current = gitDescribeSuffix.ReplaceAllString(strings.TrimSuffix(current, "-dirty"), "")
+	return semver.Compare("v"+strings.TrimPrefix(latest, "v"), "v"+strings.TrimPrefix(current, "v")) > 0
+}
+
 func (m *Manager) discoverPanel(ctx context.Context) (Manifest, string, error) {
 	repo := os.Getenv("MAA_EZGUI_REPO")
 	if repo == "" {
@@ -117,13 +126,13 @@ func (m *Manager) discoverPanel(ctx context.Context) (Manifest, string, error) {
 	}
 	defer body.Close()
 	var release officialReleasePayload
-	if err = json.NewDecoder(io.LimitReader(body, 4<<20)).Decode(&release); err != nil || !panelVersionPattern.MatchString(release.Tag) {
+	if err = json.NewDecoder(io.LimitReader(body, 4<<20)).Decode(&release); err != nil || !panelVersionPattern.MatchString(release.Tag) || !semver.IsValid("v"+strings.TrimPrefix(release.Tag, "v")) {
 		return Manifest{}, "", errors.New("无效的面板发布版本")
 	}
 	base := "https://github.com/" + repo + "/releases/"
 	link := base + "tag/" + release.Tag
 	v := Manifest{Version: release.Tag}
-	if v.Version == m.PanelVersion {
+	if !panelUpgradeAvailable(m.PanelVersion, v.Version) {
 		return v, link, nil
 	}
 	download := base + "download/" + release.Tag + "/"
@@ -187,7 +196,7 @@ func (m *Manager) checkPanel(ctx context.Context) error {
 		return err
 	}
 	m.panelManifest = v
-	if v.Version == m.PanelVersion {
+	if !panelUpgradeAvailable(m.PanelVersion, v.Version) {
 		m.setPanel(ctx, "up_to_date", "")
 	} else {
 		m.setPanel(ctx, "available", "")

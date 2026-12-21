@@ -150,6 +150,23 @@ func (d *inspector) panelDocker() {
 	d.check("redroid.image", ok, warn, "Configured image present", "Image unavailable", "Check the Redroid image.")
 }
 
+// Read only a literal image reference. Never evaluate the Compose environment
+// or expose its contents in a shareable report.
+var redroidImageLine = regexp.MustCompile(`^(?:export\s+)?REDROID_IMAGE\s*=\s*["']?([A-Za-z0-9][A-Za-z0-9._/:@-]*)["']?\s*(?:#.*)?$`)
+
+func (d *inspector) redroidImage() string {
+	image := "erstt/redroid:13.0.0_ndk_ChromeOS"
+	data, err := d.read(filepath.Join(d.cfg.ComposeDir, ".env"))
+	if err == nil {
+		for line := range strings.Lines(string(data)) {
+			if match := redroidImageLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+				image = match[1]
+			}
+		}
+	}
+	return image
+}
+
 func (d *inspector) docker() {
 	d.category = "Docker and Compose"
 	d.version("docker", "docker", "--version", fail, "Install Docker Engine.")
@@ -160,8 +177,8 @@ func (d *inspector) docker() {
 		return
 	}
 	d.add("docker.daemon", pass, "Local daemon reachable", "", "")
-	for _, s := range []struct{ name, image string }{{"redroid", "erstt/redroid:13.0.0_ndk_ChromeOS"}, {"ws-scrcpy", "maa-ezgui-ws-scrcpy:1.19-ws8"}} {
-		_, image := d.run(d.ctx, "docker", "image", "inspect", "--format", "{{.Id}}", s.image)
+	for _, s := range []struct{ name, image string }{{"redroid", d.redroidImage()}, {"ws-scrcpy", "maa-ezgui-ws-scrcpy:1.19-ws8"}} {
+		_, image := d.run(d.ctx, "docker", "image", "inspect", "--format", "{{.Id}}", "--", s.image)
 		d.check(s.name+".image", image, warn, "Reference image present", "Reference image unavailable", "Custom image tags may differ.")
 		_, container := d.run(d.ctx, "docker", "container", "inspect", "--format", "{{.Id}}", s.name)
 		d.check(s.name+".container", container, warn, "Container present", "Container absent", "Normal before on-demand startup or after shutdown.")
@@ -322,7 +339,11 @@ func (d *inspector) permissions() {
 	for _, f := range []struct {
 		id, path string
 		mode     fs.FileMode
-	}{{"helper", "/opt/maa-ezgui/helpers/docker", 0755}, {"sudoers", "/etc/sudoers.d/maa-ezgui", 0440}} {
+	}{
+		{"helper", "/opt/maa-ezgui/helpers/docker", 0755},
+		{"helper.panel-update", "/opt/maa-ezgui/helpers/panel-update", 0755},
+		{"sudoers", "/etc/sudoers.d/maa-ezgui", 0440},
+	} {
 		info, err := d.stat(f.path)
 		if err != nil {
 			d.add(f.id, warn, "Missing or inaccessible", "", "Check as administrator.")

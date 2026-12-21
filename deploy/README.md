@@ -9,6 +9,8 @@
 1. 从同一可信 Release 获取 `pve-setup.sh`，先用 `bash pve-setup.sh --dry-run` 查看计划。正式执行 `bash pve-setup.sh`，直接回车新建非特权 Debian 12 CT，或输入已关机的 Debian / Ubuntu CT 编号。独立脚本会校验同一发布源的 `binder.py` 与 `bootstrap.sh`。自行发布时指定 `--repo OWNER/REPO --release TAG`。
 2. 在 PVE 终端复制输出的 `pct exec … -- bash …` 命令。它会在目标 CT 中运行面板安装器，按提示确认。完成后在可信局域网访问 CT 地址的 8088 端口，设置管理员密码，按首次引导安装游戏、登录并测试。Redroid 由面板按需启动。
 
+新建时可指定编号和主机名，例如 `--create --ctid 221 --hostname maa-test`。回车采用自动编号和 `maa-ezgui-<CTID>`。若先前创建失败留下同编号的 LXC 目录，请选择其他空闲编号，脚本不会删除或放宽旧目录权限。只传 `--ctid` 表示适配已有容器。
+
 新建默认 4 核、6144 MiB、40 GiB，随宿主机启动。脚本逐项询问未指定的资源，回车、输入 `y` 或 `yes` 保留默认，也可直接填正整数（内存用 MiB，磁盘用 GiB）。最后核对汇总，输入 `y` 或 `yes` 才执行，直接回车取消。`--dry-run` 仅显示计划；`--yes` 跳过询问并确认执行。用 `--create --ctid 221 --storage local-lvm --templates local --bridge vmbr0 --cores 4 --memory 6144 --disk 40` 指定参数。默认软件渲染，支持 PVE 设备映射的版本可加 `--gpu renderD128`。已有 CT 用 `--ctid 221`，保留原特权类型、网络、存储和自启策略。脚本启用 nesting，非特权 CT 还启用 keyctl，两者会扩大容器可用的内核接口。自定义 UID 映射、冲突的设备配置、待应用变更等需单独核对。脚本不会自动改为特权模式或关闭 AppArmor。
 
 **本地版本验收**　将完整 amd64 发行包解压至可信目录，在包根目录运行 `bash deploy/pve-setup.sh --local --create`。它会将包内二进制和安装文件放入 CT，不会改用线上面板版本。模板、系统软件、镜像和 MAA 资源仍需网络。验收时先测无 GPU 的新 CT，再测其他环境。若必须手动补装依赖或修改配置才完成首次收菜，则验收未通过。还需验证 CT 和宿主机各自重启、两台 CT 设备隔离、排程去重和回退。
@@ -31,7 +33,7 @@ sudo bash bootstrap.sh
 - 裸机或虚拟机缺少 Binder 设备时，安装器尝试加载驱动、挂载 binderfs 和分配节点，通过 `maa-ezgui-binder.service` 在开机时恢复。容器内只验证透传。内核本身不支持时安装会停止。软件源没有 Compose v2 时，安装器提示下载 Docker Compose v2.40.3 并验证固定的 SHA-256。
 - 若缺少 `/usr/local/bin/maa`，安装器会提示下载固定的 maa-cli v0.7.8，核对官方发布的 SHA-256，并以服务账号安装稳定版 Core 和资源。自行维护时传 `--skip-maa-cli`。CLI、Core 或资源安装失败时会返回非零。使用同一版本重跑可补齐缺少的资源，已托管的 MAA 版本由面板维护。
 - 打开 `http://localhost:8088` 设置管理员密码，按「总览」的首次引导完成投屏登录与单次任务验证。隐藏后可在「设置 → 节点能力诊断」重新打开。在「任务与排程」应用生效序列后，面板自动按时运行。
-- 引导通过受限 helper 的只读 `ps` 和 `check-redroid-image` 操作检查 Docker 与配置的镜像。旧版主机只更换面板二进制时，管理员还需核对并更新随包的 helper，保持 root 所有、权限 0755。
+- 引导通过受限 helper 的只读 `ps` 和 `check-redroid-image` 操作检查 Docker 与配置的镜像。旧版主机只更换面板二进制时，管理员还需核对并更新随包的 helper，保持 root 所有、权限 0755。旧主机启用面板自更新前，还需安装新版 `/opt/maa-ezgui/helpers/panel-update`、配套 sudoers 规则和 `maa-ezgui.service`。可在维护窗口从新版发行包重跑 `sudo bash deploy/install.sh`（不传新二进制），重启面板使服务配置生效。
 
 ### 生成发布包
 
@@ -72,7 +74,7 @@ readlink "$LOCAL_STAGING_DIR/current"
 面板启动时立即检查，随后每个整分钟检查。停机期间不会运行任务，重启后按保存的游标补入错过的时段。首次应用前，旧版已启用的日、周计划仍按原补偿窗口运行。只保存模板不会启动新排程。手动 `maa-ezgui enqueue` 仍可执行一次检查，旧安装参数 `--enable-timer` 仅提示已废弃。
 
 - 从旧版面板升级时，`deploy.sh` 在新版本健康检查通过后停用安装在 `/etc/systemd/system/` 的 `maa-ezgui-enqueue.timer`，保留文件供核对。离线演练、升级失败和回滚不执行清理。仅替换二进制或看到清理警告时，管理员应核对旧单元，若存在则执行 `sudo systemctl disable --now maa-ezgui-enqueue.timer`。等配套的 `maa-ezgui-enqueue.service` 执行完毕后可归档这两个文件并执行 `sudo systemctl daemon-reload`。
-- 更早的 `maa-daily.timer` 与 旧定时脚本 独立运行，升级脚本不会操作它们。仍由旧脚本执行任务时，先不要应用同一排程。正式切换由管理员等旧任务结束、停用旧脚本的定时触发后再应用序列。保留原脚本、配置和日志，回退前先等面板空闲并停止面板服务。
+- 更早的 `maa-daily.timer` 与 `run-daily.sh` 独立运行，升级脚本不会操作它们。仍由旧脚本执行任务时，先不要应用同一排程。正式切换由管理员等旧任务结束、停用旧脚本的定时触发后再应用序列。保留原脚本、配置和日志，回退前先等面板空闲并停止面板服务。
 
 ## 授权发布
 

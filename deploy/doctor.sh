@@ -109,10 +109,18 @@ if [[ -f $compose/docker-compose.yml ]]; then result pass compose.file 'Compose 
 else result warn compose.file 'Install the reference Compose stack.'; fi
 if probe "$docker_cli" info --format '{{.ServerVersion}}' >/dev/null; then
   result pass docker.daemon 'Local daemon reachable'
+  redroid_image=erstt/redroid:13.0.0_ndk_ChromeOS
+  if [[ -f $compose/.env && -r $compose/.env ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?REDROID_IMAGE[[:space:]]*=[[:space:]]*[\"\']?([A-Za-z0-9][A-Za-z0-9._/:@-]*)[\"\']?[[:space:]]*(#.*)?$ ]]; then
+        redroid_image=${BASH_REMATCH[2]}
+      fi
+    done < "$compose/.env"
+  fi
   for service in redroid ws-scrcpy; do
-    image=erstt/redroid:13.0.0_ndk_ChromeOS
+    image=$redroid_image
     [[ $service == ws-scrcpy ]] && image=maa-ezgui-ws-scrcpy:1.19-ws8
-    if probe "$docker_cli" image inspect --format '{{.Id}}' "$image" >/dev/null; then result pass "$service.image" 'Reference image present'
+    if probe "$docker_cli" image inspect --format '{{.Id}}' -- "$image" >/dev/null; then result pass "$service.image" 'Reference image present'
     else result warn "$service.image" 'Reference image unavailable. Custom tags may differ.'; fi
     if probe "$docker_cli" container inspect --format '{{.Id}}' "$service" >/dev/null; then result pass "$service.container" 'Container present'
     else result warn "$service.container" 'Absent. Normal before on-demand startup or after shutdown.'; fi
@@ -205,6 +213,7 @@ permissions() {
   else result fail "$1" "Require root:root 0$3 and a regular file."; fi
 }
 permissions helper /opt/maa-ezgui/helpers/docker 755
+permissions helper.panel-update /opt/maa-ezgui/helpers/panel-update 755
 permissions sudoers /etc/sudoers.d/maa-ezgui 440
 if command -v systemctl >/dev/null; then
   if probe systemctl is-active --quiet maa-ezgui.service >/dev/null; then result pass maa-ezgui.service Active

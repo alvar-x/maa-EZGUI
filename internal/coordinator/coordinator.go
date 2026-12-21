@@ -62,7 +62,7 @@ type actor struct {
 	screenStopping                      bool
 	panelActive                         bool
 	graceTimer, queueTimer, healthTimer Timer
-	probing                             bool
+	probing, retryInitialProbe          bool
 	deviceOps, disruptiveOps            int
 	active                              *execution
 }
@@ -228,6 +228,9 @@ func (state *actor) shouldHoldPower() bool {
 }
 
 func (state *actor) changed() error {
+	if state.state.DeviceState != domain.DeviceOff {
+		state.retryInitialProbe = false
+	}
 	state.state.PowerPolicy = normalizePowerPolicy(state.state.PowerPolicy, state.state.KeepAlive)
 	state.state.KeepAlive = state.state.PowerPolicy == domain.PowerPolicyAlwaysOn
 	state.state.StateVersion++
@@ -254,14 +257,18 @@ func probeReady(probe domain.DeviceProbe) bool {
 	return probe.ContainerRunning && probe.ADBConnected && probe.BootCompleted
 }
 
+func (state *actor) needsHealthCheck() bool {
+	return state.state.DeviceState == domain.DeviceReady || (state.retryInitialProbe && state.state.DeviceState == domain.DeviceOff)
+}
+
 func (state *actor) canProbe() bool {
-	return state.state.DeviceState == domain.DeviceReady && state.state.Operation == domain.OpNone &&
+	return state.needsHealthCheck() && state.state.Operation == domain.OpNone &&
 		!state.opening && !state.screenStopping && state.deviceOps == 0
 }
 
 func (state *actor) scheduleHealthCheck() {
 	if state.caps.TargetKind == "sim" || state.healthTimer != nil || state.probing ||
-		state.state.DeviceState != domain.DeviceReady || state.state.Operation != domain.OpNone {
+		!state.needsHealthCheck() || state.state.Operation != domain.OpNone {
 		return
 	}
 	state.healthTimer = state.Clock.AfterFunc(state.HealthInterval, func() { state.post((*actor).checkHealth) })
@@ -289,7 +296,14 @@ func (state *actor) checkHealth() error {
 			if err != nil {
 				return err
 			}
+			current.retryInitialProbe = false
 			if probeReady(probe) {
+				if current.state.DeviceState == domain.DeviceOff {
+					current.state.DeviceState = domain.DeviceReady
+					current.screen = probe.ScreenRunning
+					current.syncGrace()
+					return current.changed()
+				}
 				if !probe.ScreenRunning {
 					current.screen = false
 				}
@@ -324,7 +338,12 @@ func (state *actor) reconcile() error {
 	state.caps = state.Device.Capabilities(state.ctx)
 	probe, err := state.Device.Probe(state.ctx)
 	if err != nil {
-		return err
+		if state.ctx.Err() != nil {
+			return state.ctx.Err()
+		}
+		slog.Warn("initial device probe failed, retrying in background", "error", err)
+		state.retryInitialProbe = true
+		probe = domain.DeviceProbe{}
 	}
 	if err := state.interruptOrphan(); err != nil {
 		return err

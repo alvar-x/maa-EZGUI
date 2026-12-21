@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +18,39 @@ spec.loader.exec_module(binder)
 
 
 class InstallerTests(unittest.TestCase):
+    def test_local_bundle_includes_installer_inputs(self):
+        install = (HERE / "install.sh").read_text()
+        inputs = set(re.findall(r'\$src/([\w.-]+)', install))
+        self.assertIn("maa-ezgui-panel-update-helper.sh", inputs)
+        # Include the dynamic $src/$file and $src/$unit loops too.
+        inputs.update(shlex.split(re.search(r'for file in (.*?); do', install).group(1)))
+        inputs.update(shlex.split(re.search(r'units=\(([^)]*)\)', install).group(1)))
+        files = shlex.split(re.search(r'\bfiles=\(([^)]*)\)', PVE.read_text()).group(1))
+        self.assertFalse(inputs.difference(files))
+        for name in files:
+            self.assertTrue((HERE / name).is_file(), name)
+
+    def test_prompt_eof(self):
+        script = PVE.read_text()
+        prompts = [line for line in script.splitlines() if 'read -r -p' in line]
+        for prompt in prompts:
+            self.assertIn("|| die '输入中断，已取消'", prompt)
+
+    def test_pct_create_umask(self):
+        source = PVE.read_text()
+        create = source.split('pveam download "$templates" "$template"\n  fi\n', 1)[1].split('  echo "已创建 CT', 1)[0]
+        stub = """
+set -eu
+umask 077
+id=221 hostname=maa-test volume=template cores=4 memory=6144 storage=local-lvm disk=40 bridge=vmbr0
+pct() { [[ $4 == --hostname && $5 == maa-test ]]; umask; mkdir ct; }
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            masks = subprocess.check_output(["bash", "-c", stub + create + "umask"],
+                                            cwd=folder, text=True)
+            self.assertEqual(masks.splitlines(), ["0022", "0077"])
+            self.assertEqual((Path(folder) / "ct").stat().st_mode & 0o777, 0o755)
+
     def test_plans(self):
         for args, expected in [
             ([], "非特权"),
@@ -28,6 +63,7 @@ class InstallerTests(unittest.TestCase):
         for args in [
             ["--ctid", "1"], ["--ctid", "../123"], ["--gpu", "/dev/sda"],
             ["--rollback"], ["--create", "--rollback", "--ctid", "221"],
+            ["--ctid", "221", "--hostname", "bad"], ["--create", "--hostname", "bad/dir"],
             ["--disk", "0"], ["--bridge", "br,tag=1"], ["--storage", "a:b"],
         ]:
             result = subprocess.run(["bash", PVE, "--dry-run", *args], capture_output=True)
@@ -38,9 +74,12 @@ class InstallerTests(unittest.TestCase):
         plan, marker, _ = PVE.read_text().partition("((EUID == 0))")
         self.assertTrue(marker)
         for args, answers, expected in [
-            (["--create"], "yes\nY\n\n", "4 核 / 6144 MiB / 40 GiB"),
-            ([], "\n0\n2\n4G\n4096\n30\n", "2 核 / 4096 MiB / 30 GiB"),
-            (["--create", "--memory", "8192"], "6\n50\n", "6 核 / 8192 MiB / 50 GiB"),
+            (["--create"], "yes\nYES\nyes\nY\n\n", "4 核 / 6144 MiB / 40 GiB"),
+            ([], "\n\n\n0\n2\n4G\n4096\n30\n", "2 核 / 4096 MiB / 30 GiB"),
+            (["--create", "--memory", "8192"], "\n\n6\n50\n", "6 核 / 8192 MiB / 50 GiB"),
+            (["--create"], "1\n221\nbad/dir\nmaa-test\n\n\n\n", "CT 221，主机名 maa-test"),
+            (["--create", "--ctid", "222", "--hostname", "game"], "\n\n\n", "CT 222，主机名 game"),
+            (["--create", "--ctid", "223", "--yes"], "", "主机名 maa-ezgui-223"),
             (["--create", "--yes"], "", "4 核 / 6144 MiB / 40 GiB"),
             (["--ctid", "221"], "", "已停止"),
             (["--rollback", "--ctid", "221"], "", "撤销"),
@@ -123,21 +162,76 @@ dpkg-query() { return 1; }
             managed.touch(mode=0o755)
             self.assertEqual(run(), "")
 
+    def test_panel_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "environment"
+            for name in ("install.sh", "bootstrap.sh", "deploy.sh"):
+                source = (HERE / name).read_text()
+                start = source.index("panel_address() {")
+                script = source[start:source.index("\n}", start)+2] + '\npanel_address "$1"'
+                for value, expected in [
+                    ("", "127.0.0.1:8088"),
+                    (":9090", "127.0.0.1:9090"),
+                    ('"0.0.0.0:9080"', "127.0.0.1:9080"),
+                    ("'198.51.100.10:9000'", "198.51.100.10:9000"),
+                    ("[::1]:8090", "[::1]:8090"),
+                ]:
+                    env.write_text("OTHER=$(touch unexpected)\n#MAA_EZGUI_LISTEN=:9999\nMAA_EZGUI_LISTEN=" + value)
+                    out = subprocess.check_output(["bash", "-eu", "-c", script, name, env],
+                                                  cwd=tmp, text=True)
+                    self.assertEqual(out.strip(), expected, (name, value))
+                    self.assertFalse((Path(tmp) / "unexpected").exists())
+
+    def test_doctor_redroid_image(self):
+        source = (HERE / "doctor.sh").read_text()
+        check = source[source.index("  redroid_image="):source.index("  for service in redroid")]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text("OTHER=$(touch unexpected)\nexport REDROID_IMAGE = 'redroid/redroid:13.0.0-latest' # native\n")
+            image = subprocess.check_output(["bash", "-eu", "-c", "compose=.\n" + check + 'echo "$redroid_image"'],
+                                            cwd=tmp, text=True)
+            self.assertEqual(image.strip(), "redroid/redroid:13.0.0-latest")
+            self.assertFalse((Path(tmp) / "unexpected").exists())
+
+    def test_install_cli_and_readiness(self):
+        source = (HERE / "install.sh").read_text()
+        address = source[source.index("panel_address() {"):source.index("if ((doctor)); then")]
+        finish = source[source.index("if [[ ! -d /usr/local/bin ]]"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "environment").write_text("MAA_EZGUI_LISTEN=:9123")
+            script = """
+set -eu
+root=$PWD
+chown() { [[ $1 == -h && $2 == root:root ]]; }
+systemctl() { :; }
+curl() { echo "$@" >&2; echo 200; }
+""" + address.replace("/etc/maa-ezgui/environment", "./environment") + finish.replace("/usr/local/bin", "./bin")
+            for _ in range(2):
+                result = subprocess.run(["bash", "-c", script], text=True, cwd=tmp,
+                                        capture_output=True, check=True, timeout=3)
+                self.assertIn("http://127.0.0.1:9123/health/ready", result.stderr)
+                self.assertEqual((root / "bin/maa-ezgui").readlink(), root / "current/maa-ezgui")
+
     def test_deploy_health_bypasses_proxy(self):
         source = (HERE / "deploy.sh").read_text()
-        health = source[source.index("health(){"):source.index('switch_link "$target" current')]
+        health = source[source.index("panel_address() {"):source.index('switch_link "$target" current')]
         script = """
 set -eu
 local_only=0
 systemctl() { :; }
 curl() { echo "$@" >&2; }
-""" + health + "health"
-        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
-        calls = result.stderr.splitlines()
-        self.assertEqual(len(calls), 2)
-        for call, probe in zip(calls, ("live", "ready")):
-            self.assertTrue(call.startswith("-q --noproxy * "))
-            self.assertIn("http://127.0.0.1:8088/health/" + probe, call)
+""" + health.replace("/etc/maa-ezgui/environment", "./environment") + "health"
+        with tempfile.TemporaryDirectory() as tmp:
+            for port in (8088, 9000):
+                if port != 8088:
+                    (Path(tmp) / "environment").write_text(f'MAA_EZGUI_LISTEN="0.0.0.0:{port}"')
+                result = subprocess.run(["bash", "-c", script], cwd=tmp, capture_output=True, text=True, check=True)
+                calls = result.stderr.splitlines()
+                self.assertEqual(len(calls), 2)
+                for call, probe in zip(calls, ("live", "ready")):
+                    self.assertTrue(call.startswith("-q --noproxy * "))
+                    self.assertIn(f"http://127.0.0.1:{port}/health/" + probe, call)
 
     def test_local_archive_architecture(self):
         check = PVE.read_text().split("<<'ELF'\n", 1)[1].split("\nELF", 1)[0]

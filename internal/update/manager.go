@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -584,6 +585,20 @@ func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
 			}
 		}
 		return nil
+	}
+	// Missing local prerequisites are recoverable. Leave the candidate
+	// eligible for a later tick without creating an update incident.
+	if kind == "apk" {
+		if verifier, ok := m.Verifier.(interface{ Ready() error }); ok {
+			if err := verifier.Ready(); err != nil {
+				return err
+			}
+		}
+	} else if _, sim := m.Source.(*SimUpdateSource); !sim && (!force || v.Mode == officialCLI) {
+		// A manually supplied complete bundle can bootstrap its own CLI.
+		if _, err := exec.LookPath(m.SystemBinary); err != nil {
+			return errors.New("未找到可执行的 maa-cli，请检查 MAA_EZGUI_MAA_BIN")
+		}
 	}
 	defer m.clearProgress(context.WithoutCancel(ctx), kind)
 	if kind == "maa" {

@@ -20,7 +20,8 @@ const rootEl = ref<HTMLElement | null>(null)
 
 // Zashboard-style "添加后端" form fields
 const protocol = ref<'http' | 'https'>('http')
-const host = ref('127.0.0.1')
+const defaultHost = window.location.hostname || '127.0.0.1'
+const host = ref(defaultHost)
 const port = ref('8088')
 const basePath = ref('')
 const label = ref('')
@@ -61,7 +62,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 function openAddModal() {
   popoverOpen.value = false
   protocol.value = window.location.protocol === 'https:' ? 'https' : 'http'
-  host.value = '127.0.0.1'
+  host.value = defaultHost
   port.value = '8088'
   basePath.value = ''
   label.value = ''

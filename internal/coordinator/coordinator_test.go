@@ -596,9 +596,10 @@ func TestRunningRejectsDisruptiveControls(t *testing.T) {
 
 type monitoredTarget struct {
 	*target
-	upload       chan struct{}
-	probes       atomic.Int32
-	disconnected atomic.Bool
+	upload         chan struct{}
+	probes         atomic.Int32
+	disconnected   atomic.Bool
+	failFirstProbe bool
 }
 
 func (dev *monitoredTarget) Capabilities(ctx context.Context) domain.Capabilities {
@@ -608,7 +609,9 @@ func (dev *monitoredTarget) Capabilities(ctx context.Context) domain.Capabilitie
 }
 
 func (dev *monitoredTarget) Probe(ctx context.Context) (domain.DeviceProbe, error) {
-	dev.probes.Add(1)
+	if dev.probes.Add(1) == 1 && dev.failFirstProbe {
+		return domain.DeviceProbe{ContainerRunning: true}, errors.New("Docker unavailable")
+	}
 	probe, err := dev.target.Probe(ctx)
 	if dev.disconnected.Load() {
 		probe.ADBConnected = false
@@ -634,6 +637,26 @@ func setupMonitored(t *testing.T) (*fixture, *monitoredTarget) {
 	t.Cleanup(func() { must(t, coord.Stop(context.Background())) })
 	must(t, coord.OpenVM(t.Context()))
 	return &fixture{Coordinator: coord, db: db, device: dev.target, clock: clock}, dev
+}
+
+func TestInitialProbeFailureRecovers(t *testing.T) {
+	db, err := store.Open(":memory:")
+	must(t, err)
+	defer db.Close()
+	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	dev := &monitoredTarget{target: &target{SimAdapter: device.NewSimAdapter(device.SimConfig{})}, failFirstProbe: true}
+	coord := New(Config{Device: dev, Store: db, Clock: clock, Executor: maa.NewSimExecutor(maa.SimConfig{})})
+	must(t, coord.Start(t.Context()))
+	defer func() { must(t, coord.Stop(context.Background())) }()
+	f := &fixture{Coordinator: coord}
+	if s := f.snapshot(t); s.Device.DeviceState != domain.DeviceOff || s.Device.Operation != domain.OpNone || dev.boots.Load() != 0 {
+		t.Fatal(s.Device)
+	}
+	must(t, dev.SimAdapter.BootAndWait(t.Context()))
+	clock.advance(10 * time.Second)
+	f.until(t, func(s domain.OverviewSnapshot) bool {
+		return s.Device.DeviceState == domain.DeviceReady && s.Device.GraceUntil != nil
+	})
 }
 
 func TestHealthProbeDetectsExternalStop(t *testing.T) {

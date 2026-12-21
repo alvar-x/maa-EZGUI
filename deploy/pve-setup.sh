@@ -10,6 +10,7 @@ usage() {
 bash pve-setup.sh [--create | --ctid ID] [--dry-run] [--yes]
   --create          新建非特权 Debian 12 CT（默认），可同时指定 --ctid
   --ctid ID         适配已停止的 Debian / Ubuntu CT，保留特权类型
+  --hostname NAME   新建 CT 的主机名，默认 maa-ezgui-<CTID>
   --storage ID      CT 磁盘存储，默认优先 local-lvm
   --templates ID    模板存储，默认优先 local
   --bridge NAME     网桥，默认 vmbr0，使用 DHCP
@@ -24,7 +25,7 @@ bash pve-setup.sh [--create | --ctid ID] [--dry-run] [--yes]
 HELP
 }
 unset cores memory disk
-id='' storage='' templates='' bridge=vmbr0 gpu=''
+id='' hostname='' storage='' templates='' bridge=vmbr0 gpu=''
 repo=alvar-x/maa-EZGUI release=latest
 create=0 undo=0 dry=0 yes=0 local_files=0
 while (($#)); do
@@ -35,7 +36,7 @@ while (($#)); do
     --rollback) undo=1 ;;
     --dry-run) dry=1 ;;
     --yes|-y) yes=1 ;;
-    --ctid|--storage|--templates|--bridge|--cores|--memory|--disk|--gpu|--repo|--release)
+    --ctid|--hostname|--storage|--templates|--bridge|--cores|--memory|--disk|--gpu|--repo|--release)
       (($# >= 2)) && [[ -n $2 && $2 != -* ]] || die "缺少 $1 参数"
       if [[ $1 == --ctid ]]; then id=$2; else printf -v "${1#--}" '%s' "$2"; fi
       shift ;;
@@ -45,7 +46,7 @@ while (($#)); do
 done
 if ((undo)); then [[ -n $id && $create == 0 && -z $gpu ]] || die '回退需单独指定 --ctid'; fi
 if [[ -z $id ]] && ((!dry && !yes && !create)); then
-  read -r -p '已有且已关机的 CT 编号（直接回车新建非特权 Debian 12）：' id
+  read -r -p '已有且已关机的 CT 编号（直接回车新建非特权 Debian 12）：' id || die '输入中断，已取消'
 fi
 [[ -n $id ]] || create=1
 [[ -z $id || $id =~ ^[1-9][0-9]{2,8}$ ]] || die 'CTID 应为 100 到 999999999'
@@ -74,11 +75,32 @@ resource() {
 }
 [[ -z $gpu || $gpu =~ ^renderD[0-9]{1,4}$ ]] || die '请指定 renderD 节点名'
 [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $release =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die '无效的发布源'
+valid_hostname() {
+  [[ $1 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]
+}
+if [[ -n $hostname ]]; then
+  ((create)) || die '--hostname 仅用于新建 CT，请同时指定 --create'
+  valid_hostname "$hostname" || die '主机名需为 1 至 63 位字母、数字或连字符，首尾不能用连字符'
+fi
+if ((create && !dry && !yes)); then
+  while [[ -z $id ]]; do
+    read -r -p '新 CT 编号 [自动分配]（回车或 yes 保留）： ' answer || die '输入中断，已取消'
+    case ${answer,,} in ''|y|yes) break ;; esac
+    if [[ $answer =~ ^[1-9][0-9]{2,8}$ ]]; then id=$answer; break; fi
+    echo 'CTID 应为 100 到 999999999' >&2
+  done
+  while [[ -z $hostname ]]; do
+    read -r -p "主机名 [maa-ezgui-${id:-<CTID>}]（回车或 yes 保留）： " answer || die '输入中断，已取消'
+    case ${answer,,} in ''|y|yes) break ;; esac
+    if valid_hostname "$answer"; then hostname=$answer; break; fi
+    echo '请输入 1 至 63 位字母、数字或连字符，首尾不能用连字符' >&2
+  done
+fi
 resource cores 'CPU 核心数' 4
 resource memory '内存 MiB（6144 MiB = 6 GiB）' 6144
 resource disk '磁盘 GiB' 40
 if ((create)); then
-  echo "新建 Debian 12 非特权 CT ${id:-自动编号}，$cores 核 / $memory MiB / $disk GiB，$bridge DHCP，开机自启"
+  echo "新建 Debian 12 非特权 CT ${id:-自动编号}，主机名 ${hostname:-maa-ezgui-${id:-<CTID>}}，$cores 核 / $memory MiB / $disk GiB，$bridge DHCP，开机自启"
   echo "模板存储 ${templates:-自动}，磁盘存储 ${storage:-自动}"
 elif ((undo)); then echo "撤销 CT $id 的适配，保留容器、游戏数据与备份"
 else echo "适配已停止的 CT $id，保留现有存储、网络和自启策略"; fi
@@ -108,15 +130,20 @@ choose_store() {
 }
 if ((create)); then
   [[ ! -e $conf && ! -e $state && -d /sys/class/net/$bridge/bridge ]] || die 'CTID 已占用、存在旧状态或网桥不可用'
+  hostname=${hostname:-maa-ezgui-$id}
+  if [[ -e /var/lib/lxc/$id || -L /var/lib/lxc/$id ]]; then
+    die "已有 /var/lib/lxc/$id，保留原目录。请用 --create --ctid 指定其他空闲编号。"
+  fi
+  pvesh get /cluster/nextid --vmid "$id" >/dev/null || die "无法确认 CT $id 在集群内可用"
   storage=$(choose_store rootdir "$storage" local-lvm)
   templates=$(choose_store vztmpl "$templates" local)
-  echo "CT $id，磁盘 $storage，模板 $templates"
+  echo "CT $id，主机名 $hostname，磁盘 $storage，模板 $templates"
 else
   [[ -f $conf && $(pct status "$id") == 'status: stopped' ]] || die '请确认目标 CT 位于本机且已停止，脚本不会强制关机'
 fi
 if [[ -n $gpu ]]; then [[ -c /dev/dri/$gpu ]] || die '指定的 GPU 不存在'; fi
 if ((!yes)); then
-  read -r -p "确认执行以上操作（CT $id）？[y/N] " answer
+  read -r -p "确认执行以上操作（CT $id）？[y/N] " answer || die '输入中断，已取消'
   [[ ${answer,,} == y || ${answer,,} == yes ]] || die '已取消'
 fi
 
@@ -216,7 +243,7 @@ with open(sys.argv[1], "rb") as f:
 if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
     sys.exit("本地包不是 Linux amd64 二进制，请核对架构。")
 ELF
-  files=(install.sh doctor.sh binder.py docker-compose.yml Dockerfile.ws-scrcpy .env.example maa-ezgui-docker-helper.sh sudoers.d-maa-ezgui maa-ezgui.service)
+  files=(install.sh doctor.sh binder.py docker-compose.yml Dockerfile.ws-scrcpy .env.example maa-ezgui-docker-helper.sh maa-ezgui-panel-update-helper.sh sudoers.d-maa-ezgui maa-ezgui.service)
   for file in "${files[@]}"; do [[ -s $src/$file ]] || die "本地缺少 $file"; done
 else
   command -v curl >/dev/null || die '缺少 curl，可改用完整解压包的 --local 模式'
@@ -243,8 +270,12 @@ if ((create)); then
   if ! pveam list "$templates" | awk -v v="$volume" '$1==v{found=1} END{exit !found}'; then
     pveam download "$templates" "$template"
   fi
-  pct create "$id" "$volume" --hostname "maa-ezgui-$id" --unprivileged 1 --onboot 1 \
-    --cores "$cores" --memory "$memory" --rootfs "$storage:$disk" --net0 "name=eth0,bridge=$bridge,ip=dhcp"
+  # Allow the mapped tar process to traverse directories created by pct.
+  (
+    umask 022
+    pct create "$id" "$volume" --hostname "$hostname" --unprivileged 1 --onboot 1 \
+      --cores "$cores" --memory "$memory" --rootfs "$storage:$disk" --net0 "name=eth0,bridge=$bridge,ip=dhcp"
+  )
   echo "已创建 CT $id。若后续失败，请保留容器并用 --ctid $id 重试。"
   uid=$(configure check)
 fi
