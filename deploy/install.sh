@@ -75,7 +75,7 @@ if ((dry)); then
   echo 'Install reference stack under /srv/stacks/redroid, preserving custom Compose and service configuration.'
   if [[ ! -d /dev/dri ]]; then echo 'Reference stack only: set REDROID_GPU_MODE=guest and remove the /dev/dri mount.'; fi
   if [[ $(uname -m) == aarch64 ]]; then echo 'ARM64 experimental: use native Redroid 13 and remove x86 ABI overrides on the reference stack.'; fi
-  echo 'Validate sudoers, install restricted helper (0755), sudoers (0440) and maa-ezgui.service, then reload systemd.'
+  echo 'Validate sudoers, install restricted Docker and panel update helpers (0755), sudoers (0440) and maa-ezgui.service, then reload systemd.'
   if ((build)); then echo 'Build the reference ws-scrcpy image if missing.'; fi
   if [[ -n $binary ]]; then echo 'Install immutable binary release and atomically switch current.'
   elif [[ ! -x $root/current/maa-ezgui ]]; then echo 'No binary found. Stage files only and leave services disabled.'; exit 0; fi
@@ -83,7 +83,7 @@ if ((dry)); then
   exit 0
 fi
 
-for tool in python3 adb curl systemctl sudo visudo getent groupadd useradd nologin flock; do
+for tool in python3 adb curl systemctl systemd-run sha256sum sudo visudo getent groupadd useradd nologin flock; do
   command -v "$tool" >/dev/null || die "Missing required tool: $tool"
 done
 [[ -x /usr/bin/docker && -x /usr/bin/sudo ]] || die 'The helper requires /usr/bin/docker and /usr/bin/sudo.'
@@ -104,7 +104,7 @@ trusted() {
   (( (8#$perm & 8#022) == 0 )) || die "Group/world-writable path: $path"
 }
 units=(maa-ezgui.service)
-for path in /opt "$root" "$root"/{helpers,helpers/docker,releases,deploy.lock} /srv /srv/stacks "$compose" \
+for path in /opt "$root" "$root"/{helpers,helpers/docker,helpers/panel-update,releases,deploy.lock} /srv /srv/stacks "$compose" \
   "$compose"/{data,docker-compose.yml,Dockerfile.ws-scrcpy,.env,.env.example} \
   /etc/maa-ezgui /etc/maa-ezgui/environment /etc/sudoers.d /etc/sudoers.d/maa-ezgui \
   /etc/systemd/system "${units[@]/#//etc/systemd/system/}"; do
@@ -219,6 +219,7 @@ if [[ ! -e /etc/maa-ezgui/environment ]]; then
 ENV
 fi
 install -o root -g root -m 0755 "$src/maa-ezgui-docker-helper.sh" "$root/helpers/docker"
+install -o root -g root -m 0755 "$src/maa-ezgui-panel-update-helper.sh" "$root/helpers/panel-update"
 install -o root -g root -m 0440 "$src/sudoers.d-maa-ezgui" /etc/sudoers.d/maa-ezgui
 for unit in "${units[@]}"; do install -o root -g root -m 0644 "$src/$unit" "/etc/systemd/system/$unit"; done
 systemctl daemon-reload

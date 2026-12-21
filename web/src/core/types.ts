@@ -455,7 +455,7 @@ export interface PRTSFeed {
   error?: string
 }
 
-// ==================== Step 2B: Dual-Track Update Center ====================
+// ==================== Update Center ====================
 
 export interface UpdateCandidateInfo {
   id: string
@@ -508,13 +508,26 @@ export interface APKUpdateTrackState {
 
 export type UpdateHistoryItem = UpdateCandidateInfo
 
+export interface PanelUpdateTrackState {
+  currentVersion: string
+  latestVersion: string
+  state: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'verifying' | 'waiting_idle' | 'applying' | 'failed'
+  progress: UpdateTransferProgress | null
+  helperAvailable: boolean
+  message: string
+  releaseUrl: string
+  autoUpdate: boolean
+}
+
 export interface UpdateStatusSnapshot {
+  panel: PanelUpdateTrackState
   maa: MAAUpdateTrackState
   apk: APKUpdateTrackState
   history: UpdateHistoryItem[]
 }
 
 export interface PanelSettings {
+  panelAutoUpdate: boolean
   maaAutoUpdate: boolean
   maaUpdateDelaySec: number
   apkAutoUpdate: boolean

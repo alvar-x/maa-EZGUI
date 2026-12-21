@@ -394,7 +394,10 @@ async function saveSettings() {
   if (!form.value) return
   busyAction.value = 'save-settings'
   try {
-    const saved = await api.updateSettings(form.value)
+    const saved = await api.updateSettings({
+      ...form.value,
+      panelAutoUpdate: appState.settings?.settings.panelAutoUpdate ?? form.value.panelAutoUpdate,
+    })
     form.value = saved.settings
     formDirty.value = false
     await Promise.all([refreshSettings(), refreshUpdateStatus()])

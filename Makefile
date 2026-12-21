@@ -21,6 +21,7 @@ build: check-version web
 	@python3 -c 'import json, os, pathlib; sha = pathlib.Path("dist/maa-ezgui.sha256").read_text().split()[0]; pathlib.Path("dist/manifest.json").write_text(json.dumps({"version": os.environ["VERSION"], "commit": os.environ["COMMIT"], "arch": os.environ["ARCH"], "sha256": sha}, separators=(",", ":")) + "\n")'
 verify-gate: test
 	python3 -I -B deploy/test_installers.py
+	python3 -I -B deploy/test_panel_update_helper.py
 	bash deploy/verify-schemas.sh
 	go test -count=1 -race ./internal/acceptance
 deploy: check-version
@@ -34,7 +35,7 @@ rollback:
 RELEASE_FILES := README.md docs/TROUBLESHOOTING.md docs/COMPATIBILITY.md \
 	deploy/pve-setup.sh deploy/binder.py deploy/bootstrap.sh deploy/install.sh deploy/doctor.sh deploy/deploy.sh deploy/backup-db.sh \
 	deploy/docker-compose.yml deploy/.env.example deploy/Dockerfile.ws-scrcpy \
-	deploy/maa-ezgui-docker-helper.sh deploy/sudoers.d-maa-ezgui deploy/maa-ezgui.service \
+	deploy/maa-ezgui-docker-helper.sh deploy/maa-ezgui-panel-update-helper.sh deploy/sudoers.d-maa-ezgui deploy/maa-ezgui.service \
 	deploy/README.md
 
 .PHONY: release-bundle

@@ -333,7 +333,16 @@ export const api = {
   getPRTSEvents: (days = 90, refresh = false) =>
     request<PRTSFeed>(`/api/v1/prts/events?days=${days}&refresh=${refresh ? '1' : '0'}`),
 
-  // Dual-Track Update Center (Step 2B)
+  // Update Center
+  checkPanelUpdate: () => request<UpdateStatusSnapshot>('/api/v1/updates/panel/check', { method: 'POST' }),
+  applyPanelUpdate: () => request<UpdateStatusSnapshot>('/api/v1/updates/panel/apply', { method: 'POST' }),
+  setPanelAutoUpdate: (panelAutoUpdate: boolean) =>
+    request<UpdateStatusSnapshot>('/api/v1/updates/policy', {
+      method: 'PUT',
+      body: JSON.stringify({ panelAutoUpdate }),
+    }),
+  panelReadiness: (signal: AbortSignal) =>
+    request<{ status: string; version: string }>('/health/ready', { cache: 'no-store', signal }),
   getUpdateStatus: () => request<UpdateStatusSnapshot>('/api/v1/updates/status'),
   checkMAAUpdate: () => request<UpdateStatusSnapshot>('/api/v1/updates/maa/check', { method: 'POST' }),
   applyMAAUpdate: () => request<UpdateStatusSnapshot>('/api/v1/updates/maa/apply', { method: 'POST' }),

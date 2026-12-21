@@ -178,7 +178,12 @@ func Serve(ctx context.Context, cfg Config) error {
 	if cfg.SimMode {
 		source = &update.SimUpdateSource{}
 	}
-	updates := update.New(update.Config{Store: st, Tasks: taskSvc, Coordinator: coord, Device: dev, Publisher: sse, Collector: collector, DataDir: cfg.DataDir, ADBAddr: cfg.ADBAddr, SystemBinary: cfg.MAABinary, Source: source, CertSHA256: os.Getenv("MAA_EZGUI_APK_CERT_SHA256")})
+	updates := update.New(update.Config{
+		PanelVersion: cfg.Version, SimMode: cfg.SimMode, Store: st, Tasks: taskSvc,
+		Coordinator: coord, Device: dev, Publisher: sse, Collector: collector,
+		DataDir: cfg.DataDir, ADBAddr: cfg.ADBAddr, SystemBinary: cfg.MAABinary,
+		Source: source, CertSHA256: os.Getenv("MAA_EZGUI_APK_CERT_SHA256"),
+	})
 	if err := updates.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile updates: %w", err)
 	}

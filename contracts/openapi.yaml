@@ -623,6 +623,35 @@ paths:
       responses:
         "200": { $ref: '#/components/responses/UpdateStatus' }
         "409": { description: Device or update operation busy or no rollback available }
+  /updates/policy:
+    put:
+      summary: Change only the panel auto-update preference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [panelAutoUpdate]
+              properties:
+                panelAutoUpdate: { type: boolean }
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "400": { description: Missing or invalid policy }
+  /updates/panel/check:
+    post:
+      summary: Discover the latest panel release and verify checksum availability
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "400": { description: Discovery or checksum failure }
+        "409": { description: Another update is in progress }
+  /updates/panel/apply:
+    post:
+      summary: Verify the archive and switch releases when tasks and screen leases are idle
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "400": { description: Helper unavailable or verification or installation failure }
+        "409": { description: Another update is in progress }
   /updates/maa/check:
     post:
       summary: Update center maa/check
@@ -706,10 +735,30 @@ components:
           schema:
             type: object
             properties:
+              panel: { $ref: '#/components/schemas/PanelUpdateTrack' }
               maa: { $ref: '#/components/schemas/Track' }
               apk: { $ref: '#/components/schemas/Track' }
               history: { type: array, items: { $ref: '#/components/schemas/Candidate' } }
   schemas:
+    PanelUpdateTrack:
+      type: object
+      required: [currentVersion, latestVersion, state, progress, helperAvailable, message, releaseUrl, autoUpdate]
+      properties:
+        currentVersion: { type: string }
+        latestVersion: { type: string }
+        state: { enum: [idle, checking, up_to_date, available, downloading, verifying, waiting_idle, applying, failed] }
+        progress:
+          type: [object, "null"]
+          properties:
+            phase: { type: string }
+            downloadedBytes: { type: integer }
+            totalBytes: { type: integer }
+            percent: { type: number }
+            bytesPerSec: { type: integer }
+        helperAvailable: { type: boolean }
+        message: { type: string }
+        releaseUrl: { type: string }
+        autoUpdate: { type: boolean }
     SettingsEnvelope:
       type: object
       required: [settings]
@@ -720,6 +769,7 @@ components:
       description: Nonempty webhookUrl, telegramToken and smtpPassword return as eight asterisks. Submit the mask to retain a secret, or clear all fields of a channel to disable it.
       properties:
         maxSequenceBlocks: { type: integer }
+        panelAutoUpdate: { type: boolean, default: false }
         maaAutoUpdate: { type: boolean }
         maaUpdateDelaySec: { type: integer }
         apkAutoUpdate: { type: boolean }

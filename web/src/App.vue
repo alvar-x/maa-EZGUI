@@ -18,12 +18,15 @@ import {
   initUIState,
   refreshAuth,
   refreshOnNavigate,
+  refreshUpdateStatus,
   releaseActiveLease,
   showToast,
   stopSSE,
   toggleSidebar,
   toggleTheme,
 } from '@/core/state'
+import { api } from '@/api/client'
+import { followPanelRestart } from '@/core/panelRestart'
 import ScreenView from '@/pages/ScreenView.vue'
 import LoginView from '@/pages/LoginView.vue'
 import MobileTaskStatus from '@/components/MobileTaskStatus.vue'
@@ -41,6 +44,27 @@ const router = useRouter()
 watch(() => route.fullPath, () => {
   if (!appState.authLoading) void refreshOnNavigate()
 })
+
+// Watch at app level so collapsing the sidebar never cancels a pending restart.
+let stopRestart: (() => void) | undefined
+watch(
+  () => appState.updateStatus?.panel?.state,
+  (state) => {
+    const target = appState.updateStatus?.panel?.latestVersion
+    if (state === 'failed') stopRestart?.()
+    if (state !== 'applying' || !target) return
+    stopRestart?.()
+    stopRestart = followPanelRestart(
+      target,
+      api.panelReadiness,
+      () => window.location.reload(),
+      () => {
+        showToast('面板重启超时，请检查服务状态和当前版本', 'error')
+        void refreshUpdateStatus()
+      },
+    )
+  },
+)
 
 function navigate(path: string) {
   if (route.path === path) void refreshOnNavigate()
@@ -77,6 +101,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopRestart?.()
   stopSSE()
 })
 </script>

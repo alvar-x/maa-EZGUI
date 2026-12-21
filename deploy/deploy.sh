@@ -60,8 +60,8 @@ switch_link(){
   sync -f "$root"
 }
 if (( ! local_only )) && [[ -n "$old" ]]; then
-  "$root/$old/maa-ezgui" drain --wait-idle
-  trap '"$root/$old/maa-ezgui" drain --resume || true' EXIT
+  runuser -u maa-ezgui -- "$root/$old/maa-ezgui" drain --wait-idle
+  trap 'runuser -u maa-ezgui -- "$root/$old/maa-ezgui" drain --resume || true' EXIT
   runuser -u maa-ezgui -- "$root/$old/maa-ezgui" backup --dest "/var/lib/maa-ezgui/backups/panel-$(date +%s%N).db"
 fi
 health(){

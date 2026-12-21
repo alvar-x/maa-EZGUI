@@ -33,6 +33,51 @@ class InstallerTests(unittest.TestCase):
             result = subprocess.run(["bash", PVE, "--dry-run", *args], capture_output=True)
             self.assertNotEqual(result.returncode, 0, args)
 
+    def test_resource_prompts(self):
+        # Stop before any host checks or writes, even when run as root on PVE.
+        plan, marker, _ = PVE.read_text().partition("((EUID == 0))")
+        self.assertTrue(marker)
+        for args, answers, expected in [
+            (["--create"], "yes\nY\n\n", "4 核 / 6144 MiB / 40 GiB"),
+            ([], "\n0\n2\n4G\n4096\n30\n", "2 核 / 4096 MiB / 30 GiB"),
+            (["--create", "--memory", "8192"], "6\n50\n", "6 核 / 8192 MiB / 50 GiB"),
+            (["--create", "--yes"], "", "4 核 / 6144 MiB / 40 GiB"),
+            (["--ctid", "221"], "", "已停止"),
+            (["--rollback", "--ctid", "221"], "", "撤销"),
+        ]:
+            out = subprocess.check_output(["bash", "-c", plan, str(PVE), *args],
+                                          input=answers, text=True, stderr=subprocess.PIPE)
+            self.assertIn(expected, out)
+        result = subprocess.run(["bash", "-c", plan, str(PVE), "--create"],
+                                input="2\n", text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("输入中断", result.stderr)
+
+    def test_bootstrap_choices(self):
+        # Run the real argument parser and questions, excluding all host operations.
+        source = (HERE / "bootstrap.sh").read_text()
+        plan = source[:source.index("echo '1. 主机预检")] + "archive=test.tar.gz\n"
+        plan += source[source.index("choose_step()"):source.index("echo '2. Base dependencies")]
+        plan += 'echo "$apt:$build_screen:$prepare_maa:$pull:$start ${installer[*]}"'
+        def run(args, answers):
+            return subprocess.run(["bash", "-c", plan, "/bootstrap.sh", *args],
+                                  input=answers, text=True, capture_output=True)
+        default = run([], "yes\n\nY\nyes\n\ny\n")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertIn("/latest/download/", default.stdout)
+        self.assertIn("1:1:1:1:0", default.stdout)
+        custom = run([], "../bad\nv0.1\nmaybe\nn\nno\nY\nNO\nyes\n")
+        self.assertIn("/download/v0.1/", custom.stdout)
+        self.assertIn("0:0:1:0:0", custom.stdout)
+        self.assertIn("--skip-build-ws-scrcpy", custom.stdout)
+        flags = ["--release", "v1", "--skip-apt", "--skip-build-ws-scrcpy",
+                 "--skip-maa-cli", "--skip-pull", "--start-redroid"]
+        self.assertIn("0:0:0:0:1", run(flags, "yes\n").stdout)
+        for mode in ["--dry-run", "--yes"]:
+            self.assertIn("1:1:1:1:0", run([mode], "").stdout)
+        self.assertNotEqual(run(flags, "\n").returncode, 0)
+        self.assertNotEqual(run([], "").returncode, 0)
+
     def test_compose_package_selection(self):
         # Stub apt-cache, and execute only the package selection loop in dry mode.
         script = (HERE / "bootstrap.sh").read_text()

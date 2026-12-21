@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 stack=/srv/stacks/redroid
-dry=0 yes=0 apt=1 pull=1 start=0 prepare_maa=1
+dry=0 yes=0 apt=1 pull=1 start=0 prepare_maa=1 build_screen=1 release_set=0
 repo=${MAA_EZGUI_REPO:-alvar-x/maa-EZGUI}
 release=latest
 binary=''
@@ -17,6 +17,7 @@ usage() {
 Usage: bash bootstrap.sh [options]   (standalone or inside deploy/)
   --repo OWNER/REPO         GitHub repository (MAA_EZGUI_REPO or alvar-x/maa-EZGUI)
   --release TAG|latest      Release to download if local files are missing
+  Interactive defaults: Enter or yes to accept, no to skip optional steps.
   --skip-maa-cli            Manage maa-cli, Core and resources yourself
   --dry-run                 Read-only preflight and plan, no root required
   -y, --yes                 Confirm packages, installation, pull and requested start
@@ -39,11 +40,11 @@ while (($#)); do
     --skip-maa-cli) prepare_maa=0 ;;
     --repo|--release)
       (($# >= 2)) && [[ -n $2 && $2 != -* ]] || die "Missing value for $1."
-      if [[ $1 == --repo ]]; then repo=$2; else release=$2; fi
+      if [[ $1 == --repo ]]; then repo=$2; else release=$2; release_set=1; fi
       shift ;;
     --skip-pull) pull=0 ;;
     --start-redroid) start=1 ;;
-    --skip-build-ws-scrcpy) installer+=("$1") ;;
+    --skip-build-ws-scrcpy) build_screen=0 ;;
     --enable-timer) echo 'Deprecated: --enable-timer is ignored. The panel schedules applied sequences automatically.' >&2 ;;
     --binary|--version)
       (($# >= 2)) && [[ -n $2 && $2 != -* ]] || die "Missing value for $1."
@@ -62,9 +63,6 @@ done
 
 [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die '无效的 GitHub 仓库名。'
 [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die '无效的发布标签。'
-base="https://github.com/$repo/releases/download/$release"
-if [[ $release == latest ]]; then base="https://github.com/$repo/releases/latest/download"; fi
-
 approved() {
   local answer
   ((dry || yes)) && return 0
@@ -85,7 +83,6 @@ case $cpu in
 esac
 archive=maa-ezgui-linux-$arch.tar.gz
 echo "检测架构：$cpu → linux/$arch"
-echo "发布包地址：$base/$archive"
 if ! systemctl show --property=Version >/dev/null 2>&1; then
   echo '需要正在运行的 systemd。请在以 systemd 为 PID 1 的主机运行，用 systemctl is-system-running 检查。'
   hard=1
@@ -124,6 +121,51 @@ if ((local_stack)); then
   fi
   snapshot || echo '安装前将重新检查缺失的依赖。'
 fi
+
+choose_step() {
+  local answer
+  [[ ${!1} == 1 ]] || return 0
+  while true; do
+    read -r -p "$2 [Y/n] " answer || die '输入中断，已取消。'
+    case ${answer,,} in
+      ''|y|yes) return 0 ;;
+      n|no) printf -v "$1" 0; return 0 ;;
+      *) echo '请输入 yes、no 或直接回车。' >&2 ;;
+    esac
+  done
+}
+step_label() { if (($1)); then printf '是'; else printf '否'; fi; }
+configure_install() {
+  local answer
+  if ((!dry && !yes)); then
+    if ((!release_set)) && { ((!local_stack)) || [[ -z $binary ]]; }; then
+      while true; do
+        read -r -p '发行版本 [latest]（回车或 yes 保留，也可输入标签，如 v0.1）： ' answer || die '输入中断，已取消。'
+        case ${answer,,} in
+          ''|y|yes) break ;;
+          n|no) echo '请直接输入版本标签。' >&2; continue ;;
+        esac
+        if [[ $answer =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then release=$answer; break; fi
+        echo '无效的版本标签，请重新输入。' >&2
+      done
+    fi
+    choose_step apt '用 APT 补齐缺失依赖？'
+    choose_step build_screen '构建本地 ws-scrcpy 投屏镜像？'
+    choose_step prepare_maa '缺少 MAA 时准备 maa-cli、Core 和资源？'
+    choose_step pull '预拉取 Redroid 镜像？'
+  fi
+  if ((!build_screen)); then installer+=(--skip-build-ws-scrcpy); fi
+  base="https://github.com/$repo/releases/download/$release"
+  if [[ $release == latest ]]; then base="https://github.com/$repo/releases/latest/download"; fi
+  if ((local_stack)) && [[ -n $binary ]]; then
+    echo "使用本地安装包：$binary"
+  else
+    echo "发布包地址：$base/$archive"
+  fi
+  echo "APT 补依赖：$(step_label "$apt")，构建投屏镜像：$(step_label "$build_screen")，准备 MAA：$(step_label "$prepare_maa")，预拉取 Redroid：$(step_label "$pull")，立即启动 Redroid：$(step_label "$start")"
+  confirm '确认以上安装选项并继续？'
+}
+configure_install
 echo '2. Base dependencies'
 # Probe without writing apt caches or trusting a caller-selected Docker context.
 distro=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' /etc/os-release 2>/dev/null || true)
@@ -339,7 +381,6 @@ prepare_cli() {
   fi
   show sudo -u maa-ezgui env HOME=/var/lib/maa-ezgui /usr/local/bin/maa --batch install --force stable --test-time 0
   if ((dry)); then return; fi
-  if ! approved '准备 maa-cli、Core 和资源？'; then echo '已跳过 MAA 准备。'; return; fi
   if [[ ! -x /usr/local/bin/maa ]]; then
     temp_dir
     download "$url" "$workspace/$asset" || die 'maa-cli 下载失败，修复网络后可重跑。'
@@ -370,7 +411,6 @@ run_compose() (
 )
 if ((pull)); then
   show "${compose[@]}" pull redroid
-  confirm 'Pre-pull the configured Redroid image?'
   if ((!dry)); then run_compose pull redroid; fi
 fi
 if ((start)); then

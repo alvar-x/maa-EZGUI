@@ -26,6 +26,7 @@ import (
 
 type PanelSettings struct {
 	MaxSequenceBlocks int                     `json:"maxSequenceBlocks"`
+	PanelAutoUpdate   bool                    `json:"panelAutoUpdate"`
 	MAAAutoUpdate     bool                    `json:"maaAutoUpdate"`
 	MAAUpdateDelay    int                     `json:"maaUpdateDelaySec"`
 	APKAutoUpdate     bool                    `json:"apkAutoUpdate"`

@@ -9,7 +9,7 @@
 1. 从同一可信 Release 获取 `pve-setup.sh`，先用 `bash pve-setup.sh --dry-run` 查看计划。正式执行 `bash pve-setup.sh`，直接回车新建非特权 Debian 12 CT，或输入已关机的 Debian / Ubuntu CT 编号。独立脚本会校验同一发布源的 `binder.py` 与 `bootstrap.sh`。自行发布时指定 `--repo OWNER/REPO --release TAG`。
 2. 在 PVE 终端复制输出的 `pct exec … -- bash …` 命令。它会在目标 CT 中运行面板安装器，按提示确认。完成后在可信局域网访问 CT 地址的 8088 端口，设置管理员密码，按首次引导安装游戏、登录并测试。Redroid 由面板按需启动。
 
-新建默认 4 核、6144 MiB、40 GiB，随宿主机启动。用 `--create --ctid 221 --storage local-lvm --templates local --bridge vmbr0 --cores 4 --memory 6144 --disk 40` 指定参数。默认软件渲染，支持 PVE 设备映射的版本可加 `--gpu renderD128`。已有 CT 用 `--ctid 221`，保留原特权类型、网络、存储和自启策略。脚本启用 nesting，非特权 CT 还启用 keyctl，两者会扩大容器可用的内核接口。自定义 UID 映射、冲突的设备配置、待应用变更等需单独核对。脚本不会自动改为特权模式或关闭 AppArmor。
+新建默认 4 核、6144 MiB、40 GiB，随宿主机启动。脚本逐项询问未指定的资源，回车、输入 `y` 或 `yes` 保留默认，也可直接填正整数（内存用 MiB，磁盘用 GiB）。最后核对汇总，输入 `y` 或 `yes` 才执行，直接回车取消。`--dry-run` 仅显示计划；`--yes` 跳过询问并确认执行。用 `--create --ctid 221 --storage local-lvm --templates local --bridge vmbr0 --cores 4 --memory 6144 --disk 40` 指定参数。默认软件渲染，支持 PVE 设备映射的版本可加 `--gpu renderD128`。已有 CT 用 `--ctid 221`，保留原特权类型、网络、存储和自启策略。脚本启用 nesting，非特权 CT 还启用 keyctl，两者会扩大容器可用的内核接口。自定义 UID 映射、冲突的设备配置、待应用变更等需单独核对。脚本不会自动改为特权模式或关闭 AppArmor。
 
 **本地版本验收**　将完整 amd64 发行包解压至可信目录，在包根目录运行 `bash deploy/pve-setup.sh --local --create`。它会将包内二进制和安装文件放入 CT，不会改用线上面板版本。模板、系统软件、镜像和 MAA 资源仍需网络。验收时先测无 GPU 的新 CT，再测其他环境。若必须手动补装依赖或修改配置才完成首次收菜，则验收未通过。还需验证 CT 和宿主机各自重启、两台 CT 设备隔离、排程去重和回退。
 
@@ -24,6 +24,7 @@ curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/bootst
 sudo bash bootstrap.sh
 ```
 
+- 交互安装时，下载版本可直接输入标签，回车或 `yes` 使用 latest。随后逐项选择补齐 APT 依赖、构建投屏镜像、准备 MAA、预拉取 Redroid。回车或 `yes` 保留默认，`no` 跳过该项（需自行提供相应依赖）。已指定的版本、已有完整本地包的版本和显式跳过的项目不再询问。汇总和后续系统操作的 `[y/N]` 提示须明确确认，回车取消。`--dry-run` 只读预检，`--yes` 自动确认。默认按需启动 Redroid。LXC 资源配额在宿主机配置。
 - 默认从 `alvar-x/maa-EZGUI` 的最新 Release 获取对应架构的归档和 `SHA256SUMS`。可用 `--repo owner/repo` 或 `MAA_EZGUI_REPO` 选择可信仓库，用 `--release v1.0.0` 固定版本。校验失败或归档含链接、越界路径时停止安装。校验清单和归档来自同一发布者，请确认发布者可信。
 - 在源码或已解压的发布目录中运行 `deploy/bootstrap.sh` 会优先使用 `--binary`、本地构建或随包二进制。独立脚本即使指定本地二进制，也需要下载配套安装文件。`--version` 只指定本地安装目录的版本名。
 - 没有 `/dev/dri` 时，新装或与模板完全相同的栈自动设置 `REDROID_GPU_MODE=guest` 并移除 DRI 挂载。arm64 参考栈使用原生 Redroid 13 镜像并移除 x86 ABI 覆盖。自定义 Compose 保留原样，请按[排障手册](../docs/TROUBLESHOOTING.md)核对挂载和镜像。
