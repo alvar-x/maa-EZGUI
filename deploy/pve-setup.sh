@@ -232,6 +232,42 @@ if ((undo)); then
   exit 0
 fi
 
+# Both entry points can be downloaded alone. Keep their download helpers identical.
+download() {
+  local url=$1 dest=$2 remaining=14400 retries=2 restarted=0
+  local deadline=$((SECONDS + remaining)) status rc meter=()
+  [[ -t 2 ]] || meter=(--silent --show-error)
+  while ((remaining > 0)); do
+    rc=0
+    status=$(curl -q --fail --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 20 --max-time "$remaining" --speed-limit 1024 --speed-time 600 \
+      -C - "${meter[@]}" --write-out '%{http_code}' --output "$dest" "$url") || rc=$?
+    if [[ $status == 416 || $rc == 33 ]]; then
+      rm -f -- "$dest" || return 1
+      ((restarted == 0)) || break
+      restarted=1
+      echo "${dest##*/} 无法续传，重新下载。" >&2
+    elif ((rc == 0)); then
+      return 0
+    else
+      ((retries > 0 && rc < 128 && SECONDS + 1 < deadline)) || break
+      retries=$((retries - 1))
+      echo "${dest##*/} 下载中断，正在重试续传。" >&2
+      sleep 1
+    fi
+    remaining=$((deadline - SECONDS))
+  done
+  echo "${dest##*/} 下载失败或已超时，请检查网络后重试。" >&2
+  return 1
+}
+verify() {
+  if [[ $1 =~ ^[a-fA-F0-9]{64}$ ]] && printf '%s  %s\n' "$1" "$2" | sha256sum --check --status -; then
+    return 0
+  fi
+  rm -f -- "$2"
+  return 1
+}
+
 if ((local_files)); then
   binary=$src/../maa-ezgui
   if [[ ! -x $binary ]]; then binary=$src/../dist/maa-ezgui; fi
@@ -251,11 +287,11 @@ else
   trap 'rm -rf -- "$src"' EXIT
   base=https://github.com/$repo/releases/download/$release
   if [[ $release == latest ]]; then base=https://github.com/$repo/releases/latest/download; fi
-  for file in SHA256SUMS binder.py bootstrap.sh; do
-    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 "$base/$file" -o "$src/$file"
-    [[ $file != SHA256SUMS ]] || continue
+  download "$base/SHA256SUMS" "$src/SHA256SUMS"
+  for file in binder.py bootstrap.sh; do
+    download "$base/$file" "$src/$file"
     digest=$(awk -v f="$file" 'NF==2 && $2==f {print $1}' "$src/SHA256SUMS")
-    [[ $digest =~ ^[0-9a-f]{64}$ && $(sha256sum < "$src/$file") == "$digest  -" ]] || die "$file 校验失败"
+    verify "$digest" "$src/$file" || die "$file SHA-256 缺失、重复或不匹配。"
   done
 fi
 [[ -s $src/binder.py && -s $src/bootstrap.sh ]] || die '缺少配套脚本'

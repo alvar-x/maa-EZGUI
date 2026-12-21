@@ -117,6 +117,76 @@ pct() { [[ $4 == --hostname && $5 == maa-test ]]; umask; mkdir ct; }
         self.assertNotEqual(run(flags, "\n").returncode, 0)
         self.assertNotEqual(run([], "").returncode, 0)
 
+    def test_resumable_downloads(self):
+        def helpers(path):
+            return re.search(r"^download\(\) \{.*?^verify\(\) \{.*?^\}", path.read_text(), re.M | re.S)[0]
+
+        script = helpers(HERE / "bootstrap.sh")
+        self.assertEqual(script, helpers(PVE))
+        script += r"""
+sleep() { SECONDS=$((SECONDS + 3)); }
+curl() {
+  echo "$*" >> calls
+  while [[ $1 != --output ]]; do shift; done
+  case $(wc -l < calls) in
+    1) printf part > "$2"; return 18 ;;
+    2) [[ $(cat "$2") == part ]] || return 1
+       if [[ $reject == 1 ]]; then echo 416; return 22; fi
+       printf ial >> "$2" ;;
+    3) [[ ! -e $2 ]] || return 1
+       printf partial > "$2" ;;
+    *) return 1 ;;
+  esac
+}
+download https://example.org/asset asset
+verify "$(printf partial | sha256sum | cut -d' ' -f1)" asset
+if verify "$(printf '%064d' 0)" asset; then exit 1; fi
+[[ ! -e asset ]]
+"""
+        for reject in ("0", "1"):
+            with tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=folder,
+                                        env={"reject": reject}, text=True, capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
+                calls = (Path(folder) / "calls").read_text().splitlines()
+                self.assertEqual(len(calls), 2 + int(reject))
+                self.assertIn("--max-time 14400", calls[0])
+                self.assertLess(int(re.search(r"--max-time (\d+)", calls[1])[1]), 14400)
+                for call in calls:
+                    self.assertIn("--proto =https --proto-redir =https", call)
+                    self.assertIn("--speed-limit 1024 --speed-time 600", call)
+                    self.assertIn("-C -", call)
+                    self.assertIn("--silent --show-error", call)
+
+    def test_maa_install_monitor(self):
+        source = (HERE / "bootstrap.sh").read_text()
+        monitor = source[source.index("install_maa()"):source.index("# GitHub release asset digests")]
+        self.assertIn("14400 600", monitor)
+        # Run the real supervisor with short deadlines and a disposable CLI.
+        script = 'sudo() { shift 2; exec "$@"; }\n' + monitor + 'install_maa'
+        script = script.replace("/var/lib/maa-ezgui", '"$PWD"').replace("/usr/local/bin/maa", "./maa")
+        with tempfile.TemporaryDirectory() as folder:
+            cli = Path(folder) / "maa"
+            def run(body, limits="4 0.5"):
+                cli.write_text("#!/bin/bash\n" + body)
+                cli.chmod(0o755)
+                return subprocess.run(["bash", "-eu", "-c", script.replace("14400 600", limits)],
+                                      cwd=folder, text=True, capture_output=True, timeout=6)
+
+            for action in ("printf +", "printf + >> .cache/maa/archive.partial"):
+                result = run("mkdir -p .cache/maa; for i in {1..8}; do " + action + "; sleep .1; done; echo done")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("done", result.stderr)
+            result = run("""trap 'touch stopped; exit' TERM
+sleep 30""")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("10 分钟", result.stderr)
+            self.assertTrue((Path(folder) / "stopped").exists())
+            result = run("while true; do echo busy; sleep .1; done", "0.5 4")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("4 小时", result.stderr)
+
     def test_compose_package_selection(self):
         # Stub apt-cache, and execute only the package selection loop in dry mode.
         script = (HERE / "bootstrap.sh").read_text()

@@ -117,7 +117,7 @@ func (m *Manager) openPanel(ctx context.Context, raw string) (io.ReadCloser, err
 	if m.panelTransport != nil {
 		client.Transport = m.panelTransport
 	}
-	client.Timeout = 15 * time.Minute
+	client.Timeout = 2 * time.Hour
 	client.CheckRedirect = panelRedirect
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
@@ -149,7 +149,7 @@ func (m *Manager) discoverPanel(ctx context.Context) (Manifest, string, error) {
 	if !panelRepoPattern.MatchString(repo) {
 		return Manifest{}, "", errors.New("无效的 MAA_EZGUI_REPO")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	body, err := m.openPanel(ctx, officialGitHubOrigin+"/repos/"+repo+"/releases/latest")
 	if err != nil {
