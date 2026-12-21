@@ -111,6 +111,20 @@ onBeforeUnmount(() => {
     正在连接 maa-EZGUI…
   </div>
 
+  <div v-else-if="appState.authStatusError" class="flex min-h-screen items-center justify-center p-4">
+    <div class="ez-card w-full max-w-sm space-y-4 p-6">
+      <h1 class="text-lg font-bold text-[var(--text-primary)]">maa-EZGUI</h1>
+      <p role="alert" class="text-sm text-[var(--text-secondary)]">暂时无法获取登录状态，请检查网络和面板服务后重试。</p>
+      <button
+        type="button"
+        class="w-full rounded-[var(--radius-control)] bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+        @click="refreshAuth"
+      >
+        重新连接
+      </button>
+    </div>
+  </div>
+
   <LoginView v-else-if="!appState.auth.authenticated" />
 
   <div v-else class="flex min-h-screen flex-col lg:flex-row">

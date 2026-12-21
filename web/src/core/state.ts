@@ -30,6 +30,7 @@ export const appState = reactive<{
   auth: AuthStatus
   navigationRefreshTick: number
   authLoading: boolean
+  authStatusError: boolean
   overview: OverviewSnapshot | null
   schemas: StepDefinition[]
   tasks: SingleTask[]
@@ -48,9 +49,10 @@ export const appState = reactive<{
   endpoints: PanelEndpoint[]
   toast: { id: number; type: 'info' | 'success' | 'error'; text: string } | null
 }>({
-  auth: { initialized: true, authenticated: false, authDisabled: false },
+  auth: { initialized: false, authenticated: false, authDisabled: false },
   navigationRefreshTick: 0,
   authLoading: true,
+  authStatusError: false,
   overview: null,
   schemas: [],
   tasks: [],
@@ -248,8 +250,19 @@ export function buildCanonical8Steps(schemas: StepDefinition[]): StepInstance[] 
 
 export async function refreshAuth() {
   appState.authLoading = true
+  appState.authStatusError = false
   try {
-    appState.auth = await api.authStatus()
+    const status = await api.authStatus()
+    if (typeof status?.initialized !== 'boolean' || typeof status.authenticated !== 'boolean') {
+      throw new Error('无效的登录状态')
+    }
+    appState.auth = status
+  } catch {
+    appState.authStatusError = true
+    appState.authLoading = false
+    return
+  }
+  try {
     if (appState.auth.authenticated) {
       await bootstrapData()
     }

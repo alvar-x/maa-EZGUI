@@ -122,6 +122,32 @@ func TestHealthyHost(t *testing.T) {
 	}
 }
 
+func TestConfiguredRedroidImage(t *testing.T) {
+	cfg, p := fixture()
+	p.arch = "arm64"
+	const image = "redroid/redroid:13.0.0-latest"
+	read, run := p.read, p.run
+	p.read = func(path string) ([]byte, error) {
+		if path == cfg.ComposeDir+"/.env" {
+			return []byte("SECRET=" + private + "\nREDROID_IMAGE=old\nexport REDROID_IMAGE = '" + image + "' # native\n"), nil
+		}
+		return read(path)
+	}
+	var images []string
+	p.run = func(ctx context.Context, name string, args ...string) (string, bool) {
+		if name == "docker" && args[0] == "image" {
+			images = append(images, args[len(args)-1])
+		}
+		return run(ctx, name, args...)
+	}
+	r := inspect(t.Context(), cfg, p)
+	require(t, r, "helper.panel-update", pass)
+	require(t, r, "redroid.image", pass)
+	if len(images) != 2 || images[0] != image {
+		t.Fatal(images)
+	}
+}
+
 func TestMemfdProbe(t *testing.T) {
 	cfg, p := fixture()
 	p.memfd = func() bool { return false }
@@ -228,7 +254,7 @@ func TestSecurityAndCoreTools(t *testing.T) {
 		return file{mode: 0775}, nil
 	}
 	r := inspect(t.Context(), cfg, p)
-	for _, id := range []string{"service.user", "helper", "sudoers", "adb", "docker", "docker.compose"} {
+	for _, id := range []string{"service.user", "helper", "helper.panel-update", "sudoers", "adb", "docker", "docker.compose"} {
 		require(t, r, id, fail)
 	}
 	if !r.Failed() {

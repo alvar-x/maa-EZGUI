@@ -64,16 +64,31 @@ if (( ! local_only )) && [[ -n "$old" ]]; then
   trap 'runuser -u maa-ezgui -- "$root/$old/maa-ezgui" drain --resume || true' EXIT
   runuser -u maa-ezgui -- "$root/$old/maa-ezgui" backup --dest "/var/lib/maa-ezgui/backups/panel-$(date +%s%N).db"
 fi
+# Standalone entry points read only the listen address, never source the service environment.
+panel_address() {
+  local line host=0.0.0.0 port=8088
+  if [[ -f $1 && -r $1 ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ $line =~ ^[[:space:]]*MAA_EZGUI_LISTEN[[:space:]]*=[[:space:]]*[\"\']?(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]*):([0-9]{1,5})[\"\']?[[:space:]]*$ ]]; then
+        host=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
+      fi
+    done < "$1"
+  fi
+  case $host in ''|0.0.0.0) host=${2:-127.0.0.1} ;; '[::]') host='[::1]' ;; esac
+  printf '%s:%s\n' "$host" "$port"
+}
 health(){
   if (( local_only )); then
     [[ ${SIMULATE_HEALTH_FAILURE:-${SIMULATE_HEALTH_FAIL:-0}} != 1 && ${HEALTH_CHECK_FAIL:-0} != 1 ]] || return 1
     [[ -x "$root/current/maa-ezgui" ]]
     return
   fi
+  local panel
+  panel=$(panel_address /etc/maa-ezgui/environment)
   systemctl restart maa-ezgui || return 1
   for _ in {1..20}; do
-    if curl -q --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8088/health/live >/dev/null &&
-       curl -q --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8088/health/ready >/dev/null; then return 0; fi
+    if curl -q --noproxy '*' -fsS --max-time 2 "http://$panel/health/live" >/dev/null &&
+       curl -q --noproxy '*' -fsS --max-time 2 "http://$panel/health/ready" >/dev/null; then return 0; fi
     sleep 1
   done
   return 1

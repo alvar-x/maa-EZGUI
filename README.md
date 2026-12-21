@@ -26,17 +26,15 @@ bash pve-setup.sh --create --dry-run
 bash pve-setup.sh --create
 ```
 
-> 可按需追加参数覆盖默认值：`--ctid 108`、`--cores 4`、`--memory 6144`、`--disk 40`、`--storage local-lvm`、`--bridge vmbr0`、`--gpu renderD128`；若已有已关机的 Debian/Ubuntu CT，可改用 `bash pve-setup.sh --ctid <ID>`。随时可用 `bash pve-setup.sh --rollback --ctid <ID>` 撤销宿主机适配。详见[安装条件与回退](deploy/README.md#pve-lxc)。
+> 可按需追加参数覆盖默认值：`--ctid 108`、`--hostname maa-ezgui`、`--cores 4`、`--memory 6144`、`--disk 40`、`--storage local-lvm`、`--bridge vmbr0`、`--gpu renderD128`；若已有已关机的 Debian/Ubuntu CT，可改用 `bash pve-setup.sh --ctid <ID>`。随时可用 `bash pve-setup.sh --rollback --ctid <ID>` 撤销宿主机适配。详见[安装条件与回退](deploy/README.md#pve-lxc)。
 
-**第 2 步 · 进入新建的 LXC 安装面板**
+**第 2 步 · 在 PVE 控制台为新建的 LXC 安装面板**
 
-`pve-setup.sh` 完成后会自动启动 CT 并把安装脚本放进容器，同时在末尾打印精确命令。进入 CT 后先演练再安装：
+`pve-setup.sh` 会启动 CT，将安装脚本放入随机目录，并在末尾打印完整命令。复制该命令，保留原有的 `--repo` 和 `--release` 参数，先在末尾追加 `--dry-run` 演练，确认后执行原命令。
 
 ```bash
-pct enter <新CTID>
-# 以 pve-setup.sh 末尾打印的路径为准
-bash /root/maa-ezgui-install/bootstrap.sh --dry-run
-bash /root/maa-ezgui-install/bootstrap.sh
+pct exec <CTID> -- bash <pve-setup打印的路径> --repo <仓库> --release <版本> --dry-run
+pct exec <CTID> -- bash <pve-setup打印的路径> --repo <仓库> --release <版本>
 ```
 
 ---

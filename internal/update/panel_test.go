@@ -86,6 +86,37 @@ func panelFixture(t *testing.T) (*Manager, *panelGitHub) {
 	m.panelTransport = g
 	return m, g
 }
+func TestPanelVersionOrdering(t *testing.T) {
+	for _, tc := range []struct{ current, state string }{
+		{"v0.1.0", "available"},
+		{"v0.1.1", "available"},
+		{"0.1.0-dev", "available"},
+		{"v0.1.2-rc.1", "available"},
+		{"0.1.2", "up_to_date"},
+		{"v0.1.2", "up_to_date"},
+		{"v0.1.10", "up_to_date"},
+		{"v0.1.2-3-gabc123", "up_to_date"},
+		{"v0.1.2-3-gabc123-dirty", "up_to_date"},
+		{"v0.1.2-dirty", "up_to_date"},
+	} {
+		t.Run(tc.current, func(t *testing.T) {
+			m, g := panelFixture(t)
+			m.PanelVersion, g.tag = tc.current, "v0.1.2"
+			if err := m.Check(t.Context(), "panel"); err != nil {
+				t.Fatal(err)
+			}
+			if state := m.panelStatus(t.Context()).State; state != tc.state {
+				t.Fatalf("got %s, want %s", state, tc.state)
+			}
+			if tc.state == "up_to_date" {
+				if err := m.Apply(t.Context(), "panel", true); err != nil || len(g.requests) != 1 {
+					t.Fatal(err, g.requests)
+				}
+			}
+		})
+	}
+}
+
 func TestPanelDiscovery(t *testing.T) {
 	m, g := panelFixture(t)
 	ctx := t.Context()

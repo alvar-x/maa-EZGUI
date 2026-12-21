@@ -58,11 +58,25 @@ if [[ -n $binary ]]; then
   fi
 fi
 
+# Standalone entry points read only the listen address, never source the service environment.
+panel_address() {
+  local line host=0.0.0.0 port=8088
+  if [[ -f $1 && -r $1 ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ $line =~ ^[[:space:]]*MAA_EZGUI_LISTEN[[:space:]]*=[[:space:]]*[\"\']?(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]*):([0-9]{1,5})[\"\']?[[:space:]]*$ ]]; then
+        host=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
+      fi
+    done < "$1"
+  fi
+  case $host in ''|0.0.0.0) host=${2:-127.0.0.1} ;; '[::]') host='[::1]' ;; esac
+  printf '%s:%s\n' "$host" "$port"
+}
+panel=$(panel_address /etc/maa-ezgui/environment)
 if ((doctor)); then
   echo 'Read-only preflight'
   # Use the shipped checks even if an older binary is present. Never run a
   # caller-supplied MAA_EZGUI_MAA_BIN or contact a configured remote endpoint.
-  if ! env -i PATH="$PATH" bash "$src/doctor.sh" --standalone --compose-dir "$compose"; then
+  if ! env -i PATH="$PATH" bash "$src/doctor.sh" --standalone --compose-dir "$compose" --listen "$panel"; then
     if ((!dry)); then die 'Resolve failed preflight checks before installing.'; fi
     echo 'Warning: resolve failed checks before installation.'
   fi
@@ -79,7 +93,7 @@ if ((dry)); then
   if ((build)); then echo 'Build the reference ws-scrcpy image if missing.'; fi
   if [[ -n $binary ]]; then echo 'Install immutable binary release and atomically switch current.'
   elif [[ ! -x $root/current/maa-ezgui ]]; then echo 'No binary found. Stage files only and leave services disabled.'; exit 0; fi
-  echo 'Enable and start maa-ezgui.service and check /health/ready on loopback.'
+  echo "Link /usr/local/bin/maa-ezgui, enable and start maa-ezgui.service and check http://$panel/health/ready."
   exit 0
 fi
 
@@ -104,12 +118,15 @@ trusted() {
   (( (8#$perm & 8#022) == 0 )) || die "Group/world-writable path: $path"
 }
 units=(maa-ezgui.service)
-for path in /opt "$root" "$root"/{helpers,helpers/docker,helpers/panel-update,releases,deploy.lock} /srv /srv/stacks "$compose" \
+for path in /usr /usr/local /usr/local/bin /opt "$root" "$root"/{helpers,helpers/docker,helpers/panel-update,releases,deploy.lock} /srv /srv/stacks "$compose" \
   "$compose"/{data,docker-compose.yml,Dockerfile.ws-scrcpy,.env,.env.example} \
   /etc/maa-ezgui /etc/maa-ezgui/environment /etc/sudoers.d /etc/sudoers.d/maa-ezgui \
   /etc/systemd/system "${units[@]/#//etc/systemd/system/}"; do
   trusted "$path"
 done
+if [[ -e /usr/local/bin/maa-ezgui && ! -L /usr/local/bin/maa-ezgui ]]; then
+  die 'Refusing to replace an existing non-symlink at /usr/local/bin/maa-ezgui.'
+fi
 for path in "$compose"/{compose,docker-compose}{,.override}.{yaml,yml}; do
   if [[ $path != "$compose/docker-compose.yml" && ( -e $path || -L $path ) ]]; then
     die 'Remove competing Compose files and overrides before installing the reference stack.'
@@ -243,10 +260,13 @@ if [[ ! -x $root/current/maa-ezgui ]]; then
   echo 'Files staged. Re-run with --binary to enable the panel.'
   exit 0
 fi
+if [[ ! -d /usr/local/bin ]]; then install -d -o root -g root -m 0755 /usr/local/bin; fi
+ln -sfnT "$root/current/maa-ezgui" /usr/local/bin/maa-ezgui
+chown -h root:root /usr/local/bin/maa-ezgui
 systemctl enable --now maa-ezgui.service
 ready=0
 for _ in {1..20}; do
-  if [[ $(curl -q --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/health/ready) == 200 ]]; then ready=1; break; fi
+  if [[ $(curl -q --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "http://$panel/health/ready") == 200 ]]; then ready=1; break; fi
   sleep 1
 done
 ((ready)) || die 'Panel readiness failed. Inspect maa-ezgui.service.'

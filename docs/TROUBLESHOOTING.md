@@ -78,10 +78,10 @@ sudo docker exec ws-scrcpy adb devices
 adb -s 127.0.0.1:5555 logcat -d | grep -E 'getDisplayIds|scrcpy' | tail -20
 ```
 
-**处理**　短暂 502 可等就绪后重新打开「启动屏幕」。旧版镜像从仓库根目录执行以下命令构建，设置 `WS_SCRCPY_IMAGE=maa-ezgui-ws-scrcpy:1.19-ws8`，确认 Compose 使用该变量。关闭并重新开启面板投屏。
+**处理**　短暂 502 可等就绪后重新打开「启动屏幕」。独立安装可用以下命令重建旧版镜像（源码仓库中可改用 `deploy/Dockerfile.ws-scrcpy`），设置 `WS_SCRCPY_IMAGE=maa-ezgui-ws-scrcpy:1.19-ws8`，确认 Compose 使用该变量。关闭并重新开启面板投屏。
 
 ```bash
-sudo docker build -t maa-ezgui-ws-scrcpy:1.19-ws8 - < deploy/Dockerfile.ws-scrcpy
+sudo docker build -t maa-ezgui-ws-scrcpy:1.19-ws8 - < /srv/stacks/redroid/Dockerfile.ws-scrcpy
 sudoedit /srv/stacks/redroid/.env /srv/stacks/redroid/docker-compose.yml
 ```
 

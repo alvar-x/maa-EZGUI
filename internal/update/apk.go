@@ -4,7 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/md5"
-	"encoding/hex"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,11 +135,26 @@ var (
 	installedName = regexp.MustCompile(`\bversionName=([^\s]+)`)
 )
 
+func (a AndroidVerifier) pin() string {
+	return strings.ReplaceAll(strings.TrimSpace(a.CertSHA256), ":", "")
+}
+
+func (a AndroidVerifier) Ready() error {
+	if !validHex(a.pin(), sha256.Size) {
+		return errors.New("请配置 B 服签名证书 MAA_EZGUI_APK_CERT_SHA256")
+	}
+	for _, tool := range []string{"apksigner", "aapt"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return fmt.Errorf("APK 验证需要 %s", tool)
+		}
+	}
+	return nil
+}
+
 func (a AndroidVerifier) Verify(ctx context.Context, path string) (APKInfo, error) {
 	var info APKInfo
-	pin := strings.ReplaceAll(strings.TrimSpace(a.CertSHA256), ":", "")
-	if b, err := hex.DecodeString(pin); err != nil || len(b) != 32 {
-		return info, errors.New("未配置 B 服签名证书 SHA-256")
+	if err := a.Ready(); err != nil {
+		return info, err
 	}
 	z, err := zip.OpenReader(path)
 	if err != nil {
@@ -163,7 +178,7 @@ func (a AndroidVerifier) Verify(ctx context.Context, path string) (APKInfo, erro
 		return info, fmt.Errorf("APK 验签失败: %w", err)
 	}
 	certs := signer.FindAllSubmatch(output, -1)
-	if len(certs) != 1 || !strings.EqualFold(pin, string(certs[0][1])) {
+	if len(certs) != 1 || !strings.EqualFold(a.pin(), string(certs[0][1])) {
 		return info, errors.New("APK 证书不匹配")
 	}
 	output, err = exec.CommandContext(ctx, "aapt", "dump", "badging", path).Output()

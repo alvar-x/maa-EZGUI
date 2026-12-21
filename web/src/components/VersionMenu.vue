@@ -115,7 +115,7 @@ async function handleLogout() {
       @click.stop="open = !open"
     >
       <Info class="h-3.5 w-3.5 shrink-0" />
-      <span v-if="!collapsed" class="min-w-0 truncate font-mono">{{ appState.settings?.version || 'v1.0' }}</span>
+      <span v-if="!collapsed" class="min-w-0 truncate font-mono">{{ appState.settings?.version || panel?.currentVersion || '—' }}</span>
     </button>
 
     <!-- iOS-Style Rightward Expanding Popover Menu -->

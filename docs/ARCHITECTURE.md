@@ -94,7 +94,7 @@
    - **退出屏幕**：立刻释放当前标签页 Lease；若为最后一个 Lease，启动 300s 宽限倒计时并立刻检查是否有因手操而延后的定时任务；
    - **MAA 运行期开屏**：保持 `operation == RUNNING`，允许协同手操，顶部实时显示当前步骤；点「终止任务并接管」进入 `CANCELLING` → 安全终止 `maa-cli` → 保留当前屏幕 Lease → 转为 `READY / NONE`。
 4. **崩溃恢复安全边界**：
-   - 容器拉起/游戏预启动阶段失败（尚未进入实质局内操作）：保留原 目标主机 自动重试策略（最多 3 次，2/4/8s 退避）；
+   - 容器拉起/游戏预启动阶段失败（尚未进入实质局内操作）：保留原 CT-B 自动重试策略（最多 3 次，2/4/8s 退避）；
    - 进入实质任务步骤后崩溃或异常中断：抢救三层黑匣子证据后标记为 `interrupted/unknown`，**不盲目重跑可能消耗理智/源石的步骤**；手操 Lease 存在时绝不强制重启容器；任何情况下绝不清游戏数据。
 
 ---
@@ -241,7 +241,7 @@ TZ=Asia/Shanghai
 2. 检查 `/var/lib/maa-ezgui/apk-staging/` 所在分区剩余空间（至少满足 `max_apk_bytes + 安全余量`）；
 3. 白名单域名流式 HTTPS 下载至私有 `.part` 文件并实时计算 SHA-256；
 4. 严格静态验真（Android 工具链）：
-   - `apksigner verify --verbose --print-certs` 验证签名有效且证书指纹匹配 目标主机 已有合法安装钉选的 B 服签名者；
+   - `apksigner verify --verbose --print-certs` 验证签名有效且证书指纹匹配 CT-B 已有合法安装钉选的 B 服签名者；
    - 核验包名、`arm64-v8a` ABI 存在、`versionCode` 严格大于已安装版本；
 5. 切入 `UPDATING` 独占态 → 确保 Redroid 与 ADB 就绪 → 检查容器 `/data` 剩余空间 → 执行 `adb -s 127.0.0.1:5555 install -r <verified.apk>`（**绝不执行 `uninstall` 或清数据**）；
 6. 核验设备已安装 `versionCode` 升级成功；
@@ -271,7 +271,7 @@ maa-ezgui/
 ├── schemas/tasks/          # 声明式任务功能 Schema（AI 分级闸门维护目录）
 ├── web/                    # Vue 3 + TS + Vite + Tailwind（core/ api/ features/ ui/ pages/）
 │   └── embed.go            # 将 web/dist 编译内嵌进 Go 单二进制
-├── deploy/                 # systemd 面板服务、受限提权 helper、目标主机 部署脚本
+├── deploy/                 # systemd 面板服务、受限提权 helper、CT-B 部署脚本
 └── docs/                   # SRS.md / ARCHITECTURE.md
 ```
 
@@ -451,24 +451,24 @@ CREATE INDEX idx_active_incidents      ON incident(resolved_at, created_at);
 
 1. **访问路径**：推荐局域网直连 + **Tailscale VPN**；同时完整支持上游 HTTPS 反向代理（正确处理 `X-Forwarded-Proto`、WebSocket Upgrade 与安全 Cookie 属性）。
 2. **鉴权与会话**：单用户强密码（Argon2id / bcrypt 哈希存盘）或初始化生成的 Access Key；登录成功下发 14 天 `HttpOnly + SameSite=Lax` 会话令牌（SQLite 仅存令牌哈希），支持登录失败频控与一键注销所有设备。
-3. **底层封堵**：部署切换到位后，将 目标主机 `docker-compose.yml` 中的 ADB `5555` 与 `ws-scrcpy` `8000` 端口全部收窄为 `127.0.0.1` 监听；所有投屏 HTTP 与 WebSocket 流量均经过 `maa-EZGUI` 鉴权反代（同时处理老版 `ws-scrcpy` 路径/WS 重写或升级看板友好镜像）。
+3. **底层封堵**：部署切换到位后，将 CT-B `docker-compose.yml` 中的 ADB `5555` 与 `ws-scrcpy` `8000` 端口全部收窄为 `127.0.0.1` 监听；所有投屏 HTTP 与 WebSocket 流量均经过 `maa-EZGUI` 鉴权反代（同时处理老版 `ws-scrcpy` 路径/WS 重写或升级看板友好镜像）。
 4. **最小权限隔离**：`maa-ezgui` 以独立低权限系统用户运行，仅通过固定白名单受限 helper 执行 `docker start/stop` 指定容器等宿主机操作，不授予面板无限制 Docker Socket 权限。
 
 ---
 
-## 5. 开发主机 开发构建 → 目标主机 实机测试与平滑迁移流水线
+## 5. CT-A 开发构建 → CT-B 实机测试与平滑迁移流水线
 
-面板本体在 **开发主机** 开发、单测、编译打包，并一键发布至 **目标主机** 实机测试：
+面板本体在 **CT-A** 开发、单测、编译打包，并一键发布至 **CT-B** 实机测试：
 
 ```text
-开发主机 (Dev & Build)
+CT-A (Dev & Build)
   1. pnpm --dir web typecheck && pnpm --dir web build
   2. go vet ./... && go test -race ./...
   3. CGO_ENABLED=0 GOOS=linux GOARCH=<target-arch> go build -trimpath -o dist/maa-ezgui ./cmd/maa-ezgui
   4. 生成 SHA-256 与 release manifest
         │
-        ▼  make deploy HOST=<target-host>
-目标主机 (Test & Prod)
+        ▼  make deploy HOST=panel.example.org
+CT-B (Test & Prod)
   1. 上传至 /opt/maa-ezgui/releases/<ver>/ 并校验摘要与架构
   2. 请求运行中实例 drain（等待活跃任务与手操结束，绝不硬杀）
   3. 使用 SQLite 在线备份 API 备份 panel.db
@@ -477,12 +477,12 @@ CREATE INDEX idx_active_incidents      ON incident(resolved_at, created_at);
   6. 探针失败则自动回滚至上一版本软链（要求测试期数据库迁移保持向后兼容增量化）
 ```
 
-### 目标主机 零中断接管四阶段
+### CT-B 零中断接管四阶段
 
-| 阶段 | 旧脚本（旧定时脚本 + 旧 timer） | `maa-EZGUI` |
+| 阶段 | 旧脚本（`run-daily.sh` + 旧 timer） | `maa-EZGUI` |
 | :--- | :--- | :--- |
 | **1. 影子模式** | 保持唯一权威 | 只读接入、验证面板鉴权/投屏/排程展开与隔离 `--dry-run` |
-| **2. 手动试点** | 试点期间临时暂停 | 复制 旧任务配置 执行 1 次受控手动试跑并验证步骤条与 5 分钟关机 |
+| **2. 手动试点** | 试点期间临时暂停 | 复制 `bili_daily.toml` 执行 1 次受控手动试跑并验证步骤条与 5 分钟关机 |
 | **3. 正式切换** | 确认无运行中任务后禁用旧 timer | 在面板应用生效序列，收窄 `5555/8000` 至 `127.0.0.1` |
 | **4. 稳定观察 / 回退** | 保留原脚本、原 TOML 与历史日志不删 | 如遇异常先等待空闲并停止面板服务，再回退旧体系 |
 
@@ -495,7 +495,7 @@ CREATE INDEX idx_active_incidents      ON incident(resolved_at, created_at);
 - **Milestone 1（核心底座与后端骨架）**：Go 项目初始化、SQLite Schema 与迁移、鉴权会话与频控、Device Coordinator（隐藏锁 + 5m 宽限状态机）、`maa-cli` 冻结执行器与 `MAA_LOG=info` 实时步骤解析、OOP 任务编译器与排程展开。
 - **Milestone 2（Vue 3 前端与沉浸式投屏）**：`contracts/` 契约生成、Design Tokens + 类 Zashboard 左侧栏/移动底栏骨架、总览（状态条 + 打开游戏/打开屏幕 + 桌面 MAA 式一键长草临时清单 + 最近战报）、屏幕页（`ws-scrcpy` 鉴权反代 + 实时步骤条 + 协同接管 + 退出按钮）、任务与排程页（单次/日/周/额外 + 声明式表单/原始 TOML 双视图）。
 - **Milestone 3（故障中心与设置内双轨更新）**：三层黑匣子抢救与故障中心页面、实时 SSE 日志流、设置页内的 MAA 冻结包更新/1h 延迟/回滚 + B 服 APK 流式验真覆盖安装即删事务 + 节点能力诊断与通知 Webhook。
-- **Milestone 4（开发主机 打包部署与 目标主机 实机联调）**：`Makefile` 一键构建部署回滚脚本、目标主机 影子验证 → 手动试点 → 端口收窄与正式切换、编写 AI Schema 维护 CI 校验脚本。
+- **Milestone 4（CT-A 打包部署与 CT-B 实机联调）**：`Makefile` 一键构建部署回滚脚本、CT-B 影子验证 → 手动试点 → 端口收窄与正式切换、编写 AI Schema 维护 CI 校验脚本。
 
 ### 无人值守上线前强制验收门禁（9 项必测）
 
@@ -507,4 +507,4 @@ CREATE INDEX idx_active_incidents      ON incident(resolved_at, created_at);
 6. **崩溃边界测试**：预启动崩溃自动有限重试；进入实质局内步骤后崩溃不盲目重刷并完整落盘三层证据；
 7. **MAA 原子切换与回滚测试**：模拟软链切换前后异常重启，可恢复到单一完整版本，手动回滚后 1 小时内不自动重新升回被拒版本；
 8. **APK 负向拒绝与清理测试**：包名/签名/ABI 错误、截断下载或降级包均拒绝安装，且 `apk-staging/` 无任何残留文件；
-9. **部署回滚测试**：模拟健康检查失败，自动回退上一版二进制且原有 旧任务配置 与日志零损。
+9. **部署回滚测试**：模拟健康检查失败，自动回退上一版二进制且原有 `bili_daily.toml` 与日志零损。

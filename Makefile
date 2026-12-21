@@ -32,7 +32,7 @@ rollback:
 	HOST="$(HOST)" CONFIRM_DEPLOY=1 bash deploy/deploy.sh rollback
 
 # Build web once before packaging multiple architectures.
-RELEASE_FILES := README.md docs/TROUBLESHOOTING.md docs/COMPATIBILITY.md \
+RELEASE_FILES := README.md assets/icon.svg docs/TROUBLESHOOTING.md docs/COMPATIBILITY.md \
 	deploy/pve-setup.sh deploy/binder.py deploy/bootstrap.sh deploy/install.sh deploy/doctor.sh deploy/deploy.sh deploy/backup-db.sh \
 	deploy/docker-compose.yml deploy/.env.example deploy/Dockerfile.ws-scrcpy \
 	deploy/maa-ezgui-docker-helper.sh deploy/maa-ezgui-panel-update-helper.sh deploy/sudoers.d-maa-ezgui deploy/maa-ezgui.service \

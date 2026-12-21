@@ -51,6 +51,52 @@ func fixture(t *testing.T) (*Manager, *SimUpdateSource, *time.Time) {
 	}
 	return m, source, &now
 }
+
+type downloadSpy struct {
+	Source
+	opens int
+}
+
+func (s *downloadSpy) Open(context.Context, string, Manifest) (io.ReadCloser, error) {
+	s.opens++
+	return nil, errors.New("unexpected download")
+}
+
+func TestMissingPrerequisitesSkipDownloads(t *testing.T) {
+	m, source, now := fixture(t)
+	spy := &downloadSpy{Source: source}
+	m.Source = spy
+	m.SystemBinary = filepath.Join(t.TempDir(), "missing-maa")
+	m.Verifier = AndroidVerifier{}
+	ctx := t.Context()
+	m.Tick(ctx)
+	*now = now.Add(2 * time.Hour)
+	m.Tick(ctx)
+	for _, kind := range []string{"maa", "apk"} {
+		c, err := m.Store.LatestUpdate(ctx, kind)
+		if err != nil || c.Status != "observing" || c.EligibleAt > now.UnixMilli() {
+			t.Fatal(kind, c, err)
+		}
+	}
+	for _, pin := range []string{"", "invalid"} {
+		m.Verifier = AndroidVerifier{CertSHA256: pin}
+		if err := m.Apply(ctx, "apk", true); err == nil || !strings.Contains(err.Error(), "MAA_EZGUI_APK_CERT_SHA256") {
+			t.Fatal(err)
+		}
+	}
+	if spy.opens != 0 {
+		t.Fatalf("opened %d downloads", spy.opens)
+	}
+	m.Source = source
+	m.Verifier = simVerifier{}
+	m.Tick(ctx)
+	for _, kind := range []string{"maa", "apk"} {
+		if c, err := m.Store.LatestUpdate(ctx, kind); err != nil || c.Status != "active" {
+			t.Fatal(kind, c, err)
+		}
+	}
+}
+
 func TestDelayedActivationRollbackRetention(t *testing.T) {
 	m, source, now := fixture(t)
 	ctx := t.Context()
