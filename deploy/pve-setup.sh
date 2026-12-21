@@ -3,7 +3,7 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 077
-src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd -P)
 die() { echo "PVE 安装中止：$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
