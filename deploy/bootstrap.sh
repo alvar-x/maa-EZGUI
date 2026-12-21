@@ -280,12 +280,40 @@ temp_dir() {
     trap 'rm -rf -- "$workspace"' EXIT
   fi
 }
+# Both entry points can be downloaded alone. Keep their download helpers identical.
 download() {
-  curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --retry 2 --connect-timeout 15 --max-time 300 --output "$2" "$1"
+  local url=$1 dest=$2 remaining=14400 retries=2 restarted=0
+  local deadline=$((SECONDS + remaining)) status rc meter=()
+  [[ -t 2 ]] || meter=(--silent --show-error)
+  while ((remaining > 0)); do
+    rc=0
+    status=$(curl -q --fail --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 20 --max-time "$remaining" --speed-limit 1024 --speed-time 600 \
+      -C - "${meter[@]}" --write-out '%{http_code}' --output "$dest" "$url") || rc=$?
+    if [[ $status == 416 || $rc == 33 ]]; then
+      rm -f -- "$dest" || return 1
+      ((restarted == 0)) || break
+      restarted=1
+      echo "${dest##*/} 无法续传，重新下载。" >&2
+    elif ((rc == 0)); then
+      return 0
+    else
+      ((retries > 0 && rc < 128 && SECONDS + 1 < deadline)) || break
+      retries=$((retries - 1))
+      echo "${dest##*/} 下载中断，正在重试续传。" >&2
+      sleep 1
+    fi
+    remaining=$((deadline - SECONDS))
+  done
+  echo "${dest##*/} 下载失败或已超时，请检查网络后重试。" >&2
+  return 1
 }
 verify() {
-  [[ $1 =~ ^[a-fA-F0-9]{64}$ ]] && printf '%s  %s\n' "$1" "$2" | sha256sum --check --status -
+  if [[ $1 =~ ^[a-fA-F0-9]{64}$ ]] && printf '%s  %s\n' "$1" "$2" | sha256sum --check --status -; then
+    return 0
+  fi
+  rm -f -- "$2"
+  return 1
 }
 
 # A broken local plugin takes precedence even after installing the APT package.
@@ -417,6 +445,105 @@ else
   env -i PATH="$PATH" bash "$src/install.sh" "${installer[@]}"
 fi
 
+# Run the monitor as the service user too, including all filesystem probes.
+install_maa() {
+  local watcher rc=0
+  sudo -u maa-ezgui env HOME=/var/lib/maa-ezgui /usr/bin/python3 -I -B - 14400 600 \
+    /usr/local/bin/maa --batch install --force stable --test-time 0 <<'MONITOR' &
+import errno, os, select, signal, subprocess, sys, time, tty
+
+limit, stall = map(float, sys.argv[1:3])
+os.chdir(os.environ["HOME"])
+interrupted = False
+
+def interrupt(signum, frame):
+    global interrupted
+    interrupted = True
+
+for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, interrupt)
+
+def snapshot():
+    files = {}
+    for root in (".cache/maa", ".local/share/maa"):
+        for folder, _, names in os.walk(root):
+            for name in names:
+                path = os.path.join(folder, name)
+                try:
+                    info = os.lstat(path)
+                except OSError:  # Files can move during download or extraction.
+                    continue
+                files[path] = (info.st_size, info.st_mtime_ns)
+    return files
+
+# Keep the CLI's terminal progress meter and forward even partial lines.
+if sys.stderr.isatty():
+    reader, writer = os.openpty()
+    tty.setraw(writer)
+else:
+    reader, writer = os.pipe()
+previous = snapshot()
+start = last_progress = time.monotonic()
+next_scan = start + min(15, stall / 2)
+child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=writer,
+                         stderr=writer, start_new_session=True)
+os.close(writer)
+try:
+    while True:
+        now = time.monotonic()
+        if interrupted:
+            sys.exit("MAA 安装已中断。")
+        if now - start >= limit:
+            sys.exit("MAA 安装超过 4 小时。")
+        if now >= next_scan or now - last_progress >= stall:
+            current = snapshot()
+            if current != previous:
+                last_progress = now
+            previous = current
+            next_scan = now + min(15, stall / 2)
+        if now - last_progress >= stall:
+            sys.exit("MAA 安装连续 10 分钟无输出且数据和缓存文件无变化。")
+        delay = min(1, limit - (now - start), stall - (now - last_progress))
+        if reader is None:
+            try:
+                sys.exit(child.wait(timeout=delay))
+            except subprocess.TimeoutExpired:
+                continue
+        if not select.select([reader], [], [], delay)[0]:
+            continue
+        try:
+            chunk = os.read(reader, 65536)
+        except OSError as exc:
+            if exc.errno != errno.EIO:  # Linux PTY closed.
+                raise
+            chunk = b""
+        if chunk:
+            last_progress = time.monotonic()
+            sys.stderr.buffer.write(chunk)
+            sys.stderr.buffer.flush()
+        else:
+            os.close(reader)
+            reader = None
+finally:
+    if child.returncode is None:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            os.killpg(child.pid, signal.SIGKILL)  # Also stop any remaining descendants.
+        except ProcessLookupError:
+            pass
+        child.wait()
+MONITOR
+  watcher=$!
+  trap 'kill -TERM "$watcher" 2>/dev/null || :; wait "$watcher" || :; exit 1' INT TERM HUP
+  wait "$watcher" || rc=$?
+  trap - INT TERM HUP
+  return "$rc"
+}
+
 # GitHub release asset digests from MaaAssistantArknights/maa-cli v0.7.8.
 prepare_cli() {
   local asset="maa_cli-v0.7.8-$cpu-unknown-linux-gnu.tar.gz" checksum
@@ -438,7 +565,7 @@ prepare_cli() {
     [[ -f $workspace/cli/maa ]] || die 'maa-cli 压缩包缺少可执行文件'
     install -D -o root -g root -m 0755 "$workspace/cli/maa" /usr/local/bin/maa
   fi
-  if ! (cd /var/lib/maa-ezgui && timeout -k 10s 20m sudo -u maa-ezgui env HOME=/var/lib/maa-ezgui /usr/local/bin/maa --batch install --force stable --test-time 0); then
+  if ! install_maa; then
     die 'MAA Core 或资源准备失败。面板已安装，网络恢复后可重跑此脚本。'
   fi
   maa_data_ready || die '未找到完整的 MaaCore 和游戏资源，请核对服务账号的数据目录。'
