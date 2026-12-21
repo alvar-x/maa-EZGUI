@@ -2,7 +2,7 @@
 # Guided first installation. All privileged file and service setup belongs to install.sh.
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd -P)
 stack=/srv/stacks/redroid
 dry=0 yes=0 apt=1 pull=1 start=0 prepare_maa=1 build_screen=1 release_set=0
 repo=${MAA_EZGUI_REPO:-alvar-x/maa-EZGUI}

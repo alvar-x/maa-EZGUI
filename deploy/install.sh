@@ -3,7 +3,7 @@
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
-src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd -P)
 root=/opt/maa-ezgui
 compose=/srv/stacks/redroid
 binary=''
