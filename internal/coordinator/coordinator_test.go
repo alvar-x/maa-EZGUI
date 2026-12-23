@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/maa-ezgui/maa-ezgui/internal/maa"
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
 	"github.com/maa-ezgui/maa-ezgui/internal/task"
+	"github.com/maa-ezgui/maa-ezgui/internal/update"
 )
 
 type testClock struct {
@@ -710,5 +712,42 @@ func TestHealthProbeDetectsADBDisconnect(t *testing.T) {
 	must(t, f.OpenVM(t.Context()))
 	if f.snapshot(t).Device.DeviceState != domain.DeviceReady || dev.boots.Load() != 2 {
 		t.Fatal("did not recover disconnected device")
+	}
+}
+
+func TestEarlyExitClearsStateAndAllowsRetry(t *testing.T) {
+	for _, action := range []string{"screen", "vm", "apk"} {
+		t.Run(action, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			code := 129
+			cfg := device.SimConfig{BootExitCode: &code, BootDelay: time.Hour}
+			if action == "apk" {
+				cfg.InitialProbe = domain.DeviceProbe{ContainerRunning: true, ADBConnected: true, BootCompleted: true}
+			}
+			f := setup(t, cfg, maa.SimConfig{}, nil)
+			var err error
+			switch action {
+			case "vm":
+				err = f.OpenVM(ctx)
+			case "screen":
+				_, err = f.OpenScreen(ctx, "tab")
+			case "apk":
+				m := update.New(update.Config{Store: f.db, DataDir: t.TempDir(), Source: &update.SimUpdateSource{}, Coordinator: f, Device: f.device})
+				err = m.Apply(ctx, "apk", true)
+			}
+			if !errors.Is(err, domain.ErrBootExited) || !strings.Contains(err.Error(), "退出码 129") {
+				t.Fatal(err)
+			}
+			if s := f.snapshot(t); s.Device.DeviceState != domain.DeviceOff || s.Device.Operation != domain.OpNone || s.Device.GraceUntil != nil || s.ActiveLeaseCount != 0 {
+				t.Fatalf("stuck after exit: %+v", s)
+			}
+			f.device.SimAdapter = device.NewSimAdapter(device.SimConfig{BootDelay: 20 * time.Millisecond})
+			_, err = f.OpenScreen(ctx, "retry")
+			must(t, err)
+			if s := f.snapshot(t); s.Device.DeviceState != domain.DeviceReady || s.ActiveLeaseCount != 1 {
+				t.Fatal(s)
+			}
+		})
 	}
 }

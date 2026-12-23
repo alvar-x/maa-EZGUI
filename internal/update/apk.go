@@ -44,7 +44,7 @@ func allowedAPK(u *url.URL, testOrigin string) bool {
 }
 
 func openAPK(ctx context.Context, raw, testOrigin string) (io.ReadCloser, error) {
-	return fetchAPK(ctx, raw, testOrigin, allowedAPK)
+	return fetchAPK(ctx, raw, testOrigin, "", allowedAPK)
 }
 
 func allowedAPKMetadata(u *url.URL, testOrigin string) bool {
@@ -56,11 +56,17 @@ func allowedAPKMetadata(u *url.URL, testOrigin string) bool {
 
 // Validate the actual socket address after DNS resolution. No environment
 // proxy may re-resolve an APK redirect or bypass these checks.
-func fetchAPK(ctx context.Context, raw, testOrigin string, allowed func(*url.URL, string) bool) (io.ReadCloser, error) {
+func fetchAPK(ctx context.Context, raw, testOrigin, panelVersion string, allowed func(*url.URL, string) bool) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
 	if err != nil || !allowed(req.URL, testOrigin) {
 		return nil, errors.New("不受信的 APK 地址")
 	}
+	// Some Bilibili CDN nodes reject Go's default User-Agent.
+	agent := "maa-EZGUI"
+	if version := strings.TrimPrefix(panelVersion, "v"); version != "" {
+		agent += "/" + version
+	}
+	req.Header.Set("User-Agent", agent)
 	dial := net.Dialer{Timeout: 10 * time.Second}
 	dial.Control = func(_, address string, _ syscall.RawConn) error {
 		host, _, err := net.SplitHostPort(address)
@@ -81,7 +87,7 @@ func fetchAPK(ctx context.Context, raw, testOrigin string, allowed func(*url.URL
 	}}
 	resp, err := cl.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, safeAPKError(err)
 	}
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
@@ -97,7 +103,7 @@ func (s OfficialSource) discoverAPK(ctx context.Context) (Manifest, error) {
 	if s.testOrigin != "" {
 		origin = s.testOrigin
 	}
-	body, err := fetchAPK(ctx, origin+"/game/detail/gameinfo?game_base_id=101772", s.testOrigin, allowedAPKMetadata)
+	body, err := fetchAPK(ctx, origin+"/game/detail/gameinfo?game_base_id=101772", s.testOrigin, s.PanelVersion, allowedAPKMetadata)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -306,31 +312,68 @@ func (m *Manager) refreshAPKInstallation(ctx context.Context) (domain.APKInstall
 	return result, m.write(ctx, "update.installed", result)
 }
 
-func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manifest, manual bool) (err error) {
-	dir := filepath.Join(m.DataDir, "apk-staging")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+// A transport error can include the entire signed URL (including a redirect
+// target). Drop it before it reaches history, incident collection or the API.
+func safeAPKError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		err = context.Canceled
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		err = context.DeadlineExceeded
+	} else if _, ok := errors.AsType[*url.Error](err); ok || strings.Contains(err.Error(), "?") || strings.Contains(err.Error(), "://") {
+		err = errors.New("网络请求失败，请检查网络连接和来源配置")
 	}
-	part, apk := filepath.Join(dir, c.ID+".part"), filepath.Join(dir, c.ID+".apk")
-	defer func() {
-		for _, path := range []string{part, apk} {
-			if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
-				err = errors.Join(err, e)
-			}
-		}
-	}()
+	return err
+}
+
+func checkAPKSpace(dir string, size int64) error {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(dir, &stat); err != nil {
 		return err
 	}
-	if stat.Bavail*uint64(stat.Bsize) < uint64(v.Size+reserve) {
+	if stat.Bavail*uint64(stat.Bsize) < uint64(size+reserve) {
 		return errors.New("APK 暂存磁盘空间不足")
 	}
-	if err := m.transition(ctx, c, "streaming"); err != nil {
+	return nil
+}
+
+func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manifest, manual bool) (err error) {
+	dir := m.apkCacheDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if err := m.download(ctx, "apk", v, part); err != nil {
+	key := apkCacheKey(v)
+	if err := m.pruneAPKCache(key); err != nil {
 		return err
+	}
+	apk := filepath.Join(dir, key)
+	cached, err := cachedAPKMatches(ctx, apk, v)
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			if e := os.Remove(apk); e != nil && !errors.Is(e, os.ErrNotExist) {
+				err = errors.Join(err, e)
+			}
+		}
+	}()
+	path := apk
+	if !cached {
+		if err := os.Remove(apk); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := checkAPKSpace(dir, v.Size); err != nil {
+			return err
+		}
+		if err := m.transition(ctx, c, "streaming"); err != nil {
+			return err
+		}
+		path = filepath.Join(dir, "download.part")
+		defer os.Remove(path)
+		if err := m.download(ctx, "apk", v, path); err != nil {
+			return fmt.Errorf("APK 文件下载失败：%w", safeAPKError(err))
+		}
 	}
 	p := calcProgress("verifying", v.Size, v.Size, 0)
 	m.setProgress(ctx, "apk", &p)
@@ -339,23 +382,41 @@ func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manif
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	info, err := m.Verifier.Verify(ctx, part)
+	info, err := m.Verifier.Verify(ctx, path)
 	if err != nil {
 		return err
 	}
 	if info.Package != PackageName || !info.ARM64 || info.VersionCode != v.VersionCode {
 		return errors.New("APK 包名、ABI 或版本不匹配")
 	}
-	if err := os.Rename(part, apk); err != nil {
-		return err
+	if !cached {
+		now := m.Now()
+		if err := os.Chtimes(path, now, now); err != nil {
+			return err
+		}
+		if err := os.Rename(path, apk); err != nil {
+			return err
+		}
 	}
+	err = m.installVerified(ctx, c, info, v.Size, apk, manual)
+	_, bootErr := errors.AsType[*apkBootError](err)
+	keep = bootErr || errors.Is(err, store.ErrConflict)
+	return err
+}
+
+type apkBootError struct{ error }
+
+func (e *apkBootError) Unwrap() error { return e.error }
+
+// A local upload has no remote candidate and must never become an automatic download.
+func (m *Manager) installVerified(ctx context.Context, c *store.UpdateCandidate, info APKInfo, size int64, apk string, manual bool) error {
 	release, err := m.Coordinator.AcquireUpdateSlot(ctx, "apk")
 	if err != nil {
 		return err
 	}
 	defer release()
 	if err := m.Device.BootAndWait(ctx); err != nil {
-		return err
+		return &apkBootError{err}
 	}
 	installed, err := m.refreshAPKInstallation(ctx)
 	if err != nil {
@@ -374,13 +435,15 @@ func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manif
 	if err != nil {
 		return err
 	}
-	if free < v.Size*2+reserve {
+	if free < size*2+reserve {
 		return errors.New("设备 /data 空间不足")
 	}
-	ip := calcProgress("installing", v.Size, v.Size, 0)
+	ip := calcProgress("installing", size, size, 0)
 	m.setProgress(ctx, "apk", &ip)
-	if err := m.transition(ctx, c, "installing"); err != nil {
-		return err
+	if c != nil {
+		if err := m.transition(ctx, c, "installing"); err != nil {
+			return err
+		}
 	}
 	if err := m.Installer.Install(ctx, apk); err != nil {
 		return err
@@ -394,6 +457,9 @@ func (m *Manager) install(ctx context.Context, c *store.UpdateCandidate, v Manif
 	}
 	if installed.VersionCode != info.VersionCode {
 		return errors.New("安装后 versionCode 不匹配")
+	}
+	if c == nil {
+		return nil
 	}
 	return m.transition(ctx, c, "active")
 }

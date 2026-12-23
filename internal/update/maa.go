@@ -383,6 +383,9 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	if m.DataDir == "" {
 		return errors.New("missing update data dir")
 	}
+	if err := m.pruneAPKCache(""); err != nil {
+		return err
+	}
 	m.rescueStagingDownloadCache(ctx)
 	for _, dir := range []string{filepath.Join(m.root(), "staging"), filepath.Join(m.DataDir, "apk-staging")} {
 		if err := os.RemoveAll(dir); err != nil {

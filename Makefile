@@ -33,7 +33,7 @@ rollback:
 
 # Build web once before packaging multiple architectures.
 RELEASE_FILES := README.md assets/icon.svg docs/TROUBLESHOOTING.md docs/COMPATIBILITY.md \
-	deploy/pve-setup.sh deploy/binder.py deploy/bootstrap.sh deploy/install.sh deploy/doctor.sh deploy/deploy.sh deploy/backup-db.sh \
+	deploy/pve-setup.sh deploy/pve-rollback.sh deploy/binder.py deploy/bootstrap.sh deploy/bootstrap-rollback.sh deploy/install.sh deploy/doctor.sh deploy/deploy.sh deploy/backup-db.sh \
 	deploy/docker-compose.yml deploy/.env.example deploy/Dockerfile.ws-scrcpy \
 	deploy/maa-ezgui-docker-helper.sh deploy/maa-ezgui-panel-update-helper.sh deploy/sudoers.d-maa-ezgui deploy/maa-ezgui.service \
 	deploy/README.md
@@ -49,5 +49,11 @@ release-bundle: check-version web/dist/index.html
 		CGO_ENABLED=0 GOOS=linux GOARCH="$$ARCH" go build -trimpath \
 			-ldflags "-X main.version=$$VERSION -X main.commit=$$COMMIT" -o "$$stage/maa-ezgui" ./cmd/maa-ezgui; \
 		tar -czf "dist/release/maa-ezgui-linux-$$ARCH.tar.gz" $(RELEASE_FILES) -C "$$stage" maa-ezgui
-	install -m 0755 deploy/bootstrap.sh deploy/pve-setup.sh dist/release/
+	install -m 0755 deploy/bootstrap.sh deploy/bootstrap-rollback.sh deploy/pve-setup.sh deploy/pve-rollback.sh dist/release/
 	install -m 0644 deploy/binder.py dist/release/
+
+.PHONY: release-archive
+release-archive:
+	$(MAKE) release-bundle ARCH=amd64
+	$(MAKE) release-bundle ARCH=arm64
+	cd dist/release && sha256sum maa-ezgui-linux-amd64.tar.gz maa-ezgui-linux-arm64.tar.gz bootstrap.sh bootstrap-rollback.sh pve-setup.sh pve-rollback.sh binder.py > SHA256SUMS

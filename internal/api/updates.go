@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
+	"github.com/maa-ezgui/maa-ezgui/internal/update"
 )
 
 func (s *Server) registerUpdates() {
@@ -20,6 +22,7 @@ func (s *Server) registerUpdates() {
 		"POST /api/v1/updates/maa/rollback",
 		"POST /api/v1/updates/apk/check",
 		"POST /api/v1/updates/apk/apply",
+		"POST /api/v1/updates/apk/upload",
 		"DELETE /api/v1/updates/history/{id}",
 	} {
 		s.mux.Handle(route, s.requireAuth(http.HandlerFunc(s.handleUpdates)))
@@ -39,6 +42,18 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request) {
 		err = s.updatePanelPolicy(r)
 	case r.Method == http.MethodDelete && kind == "history":
 		err = m.DismissHistory(ctx, r.PathValue("id"))
+	case action == "upload" && kind == "apk":
+		name, decodeErr := url.PathUnescape(r.Header.Get("X-APK-Filename"))
+		if decodeErr != nil {
+			writeError(w, 400, errors.New("无效的 APK 文件名"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, update.MaxAPKUploadBytes)
+		err = m.UploadAPK(ctx, name, r.ContentLength, r.Body)
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge || errors.Is(err, update.ErrAPKTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, update.ErrAPKTooLarge)
+			return
+		}
 	case action == "check":
 		err = m.Check(ctx, kind)
 	case action == "apply":
@@ -48,7 +63,7 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, 409, err)
+			writeError(w, 409, errors.New("当前有投屏或任务占用设备，请先退出屏幕或等待任务结束"))
 		} else {
 			writeError(w, 400, err)
 		}

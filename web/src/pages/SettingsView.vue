@@ -27,8 +27,9 @@ import {
 } from 'lucide-vue-next'
 import EzCheckbox from '@/components/EzCheckbox.vue'
 import { api } from '@/api/client'
+import { uploadAPK } from '@/core/apkUpload'
 import { appState, refreshSettings, refreshUpdateStatus, showToast, logout } from '@/core/state'
-import type { MAAFileEntry, MAAFileScope, PanelSettings, UpdateTransferProgress } from '@/core/types'
+import type { APKUploadProgress, MAAFileEntry, MAAFileScope, PanelSettings, UpdateTransferProgress } from '@/core/types'
 
 const router = useRouter()
 const dismissed = ref(false)
@@ -388,6 +389,26 @@ async function handleRollbackMAA() {
   await runUpdateAction('maa-rollback', () => api.rollbackMAAUpdate(), '已回滚至上一保留 MAA 版本')
 }
 
+const apkInput = ref<HTMLInputElement | null>(null)
+const apkUpload = ref<APKUploadProgress | null>(null)
+
+async function handleAPKUpload(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || busyAction.value || isTrackBusy(apkTrack.value?.status)) return
+  apkUpload.value = { loaded: 0, total: file.size }
+  try {
+    await runUpdateAction(
+      'apk-upload',
+      () => uploadAPK(file, progress => { apkUpload.value = progress }),
+      '本地 B 服 APK 已验签并安装，已确认设备版本',
+    )
+  } finally {
+    apkUpload.value = null
+  }
+}
+
 async function handleCheckAPK() {
   await runUpdateAction('apk-check', () => api.checkAPKUpdate(), '已完成 B 服 APK 更新检查')
 }
@@ -707,6 +728,28 @@ function fmtGB(bytes?: number) {
               <CheckCircle2 class="h-3.5 w-3.5" />
               {{ busyAction === 'apk-apply' || isTrackBusy(apkTrack?.status) ? '下载验签安装中…' : '立即更新 APK' }}
             </button>
+            <input ref="apkInput" hidden type="file" accept=".apk" @change="handleAPKUpload" />
+            <button
+              type="button"
+              :disabled="busyAction !== '' || isTrackBusy(apkTrack?.status)"
+              class="ez-press inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              @click="apkInput?.click()"
+            >
+              <Upload class="h-3.5 w-3.5" />
+              上传本地 APK
+            </button>
+          </div>
+          <div class="text-[11px] leading-relaxed text-[var(--text-muted)]" role="status">
+            <template v-if="apkUpload && apkUpload.loaded < apkUpload.total">
+              <progress class="w-full" aria-label="APK 上传进度" :value="apkUpload.loaded" :max="apkUpload.total" />
+              已上传 {{ fmtSizeCompact(apkUpload.loaded) }} / {{ fmtSizeCompact(apkUpload.total) }}
+            </template>
+            <template v-else-if="apkUpload">
+              {{ apkTrack?.progress?.phase === 'installing' ? '正在安装并确认设备版本…' : '上传完成，正在验签并等待设备就绪…' }}
+            </template>
+            <template v-else>
+              本地 APK 最大 4 GiB，选中后自动原生验签并安装（支持离线本地安装；如已配置证书指纹将同步核验）。
+            </template>
           </div>
         </div>
       </div>

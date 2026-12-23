@@ -424,21 +424,33 @@ func (coord *Coordinator) AcquireUpdateSlot(ctx context.Context, reason string) 
 		return nil, err
 	}
 	return sync.OnceFunc(func() {
-		var booted bool
+		var power domain.DevicePowerState
 		if reason == "apk" {
 			probeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			probe, err := coord.cfg.Device.Probe(probeCtx)
 			cancel()
-			booted = err == nil && probe.ContainerRunning && probe.BootCompleted
+			switch {
+			case err != nil:
+				power = domain.DeviceFault
+			case !probe.ContainerRunning:
+				power = domain.DeviceOff
+			case probeReady(probe):
+				power = domain.DeviceReady
+			default:
+				power = domain.DeviceFault
+			}
 		}
 		report(coord.call(context.Background(), func(state *actor) error {
 			if state.state.OperationID != id {
 				return nil
 			}
 			state.clearOperation()
-			if booted {
-				state.state.DeviceState = domain.DeviceReady
-				state.beginGrace()
+			if reason == "apk" {
+				state.state.DeviceState = power
+				if power != domain.DeviceReady {
+					state.screen = false
+				}
+				state.syncGrace()
 			}
 			if err := state.changed(); err != nil {
 				return err

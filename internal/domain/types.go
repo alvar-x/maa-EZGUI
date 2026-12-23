@@ -2,8 +2,11 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+var ErrBootExited = errors.New("Redroid 容器在启动过程中提前退出")
 
 type DevicePowerState string
 

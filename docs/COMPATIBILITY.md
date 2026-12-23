@@ -67,6 +67,14 @@
 - **根因**：`CLIExecutor` 为每次 attempt 生成隔离的 `$MAA_CONFIG_DIR` 时仅写入了 `cli.toml` 而未生成 `profiles/default.toml`，`maa-cli` 默认启用 `minitouch` 触控模式。Redroid 13 无头容器不支持 `minitouch`，导致 `MinitouchController` 连接失败后后续任务访问空控制器崩溃。
 - **修复**：`internal/maa/cli.go` 自动在 `$MAA_CONFIG_DIR/profiles/default.toml` 中生成 Redroid 兼容配置（`preset = "ADB"`、`touch_mode = "ADB"`、`cpu_ocr = true`、`adb_lite_enabled = false`、`kill_adb_on_exit = false`）。
 
+### 2.8 PVE 非特权 LXC 内 Redroid 13 启动约 23ms 退出（退出码 129，待特权 LXC 受控验收）
+- **实测环境**：Proxmox VE 9.3.1（内核 `7.0.14-30-pve`）、非特权 Debian 12 LXC、容器内 Docker `privileged`、软件渲染、`erstt/redroid:13.0.0_ndk_ChromeOS`。
+- **现象**：容器启动约 23ms 后立即退出，退出码 `129`（`SIGHUP`），非 OOM，`docker logs redroid` 为空。将 Binder 节点临时改为 `0666` 无效（已恢复 `0600`）。
+- **定位证据**：`strace` 跟踪 containerd 子进程确认，Android 13 `/init` 读取 `/proc/sys/kernel/kptr_restrict` 成功，但以写模式打开该路径返回 `EACCES`，随后立即输出 abort 信息与回溯并被 `SIGHUP` 终止（对应 AOSP `system/core/init/security.cpp` 中 `SetKptrRestrictAction` 写入失败时调用 `LOG(FATAL)`）。此前 `/dev/kmsg`、`/proc/cmdline` 与 cgroup v1 挂载虽也报错，但 `/init` 仍继续运行。
+- **注意与后续**：
+  - 退出码 `129` 仅表示收到 `SIGHUP`（含 `init` 异常中止等多种可能），排查时不可仅凭退出码 `129` 直接定因，需结合容器日志、内核/LXC 类型与设备状态判断。
+  - 当前阶段不推荐自动修改宿主机 `sysctl` 或放宽全部 capability；强隔离场景建议改用独立 VM 运行 Linux 安装脚本。PVE 侧计划在下一轮用全新特权 LXC 做受控验收（保留独立 BinderFS、默认 AppArmor 与能力限制），通过后再确认是否作为唯一官方 PVE 自动创建路径。
+
 ---
 
 ## 3. 开源部署兼容性自检清单

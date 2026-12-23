@@ -24,6 +24,8 @@ func TestRedroidColdBootAndNativeRecovery(test *testing.T) {
 		"docker": `#!/bin/sh
 echo "docker $*" >> "$TRACE"
 case "$*" in
+ 'compose up -d redroid') touch "$TRACE.up";;
+ 'compose --profile web ps --services --status running') if [ -f "$TRACE.up" ]; then echo redroid; fi;;
  'exec ws-scrcpy adb connect redroid:5555') echo 'connected to redroid:5555';;
 esac
 `,
@@ -393,5 +395,72 @@ func TestSimPrelaunchReusesRunningGame(t *testing.T) {
 	}
 	if result, err := dev.PrelaunchGame(ctx, "", "", 5); err != nil || result.Tries != 0 || !result.ConfirmedOK {
 		t.Fatal(result, err)
+	}
+}
+
+func TestBootStopsWhenRedroidLeavesRunningServices(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("POLLED", filepath.Join(dir, "polled"))
+	for name, body := range map[string]string{
+		"docker": `case "$*" in
+'compose --profile web ps --services --status running')
+  echo ws-scrcpy
+  if [ "$EXIT_DURING_POLL" = yes ] && [ ! -f "$POLLED" ]; then echo redroid; fi;;
+'compose up -d redroid') exit 0;;
+*) exit 64;;
+esac`,
+		"adb": `: > "$POLLED"; exit 1`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dev := NewRedroidAdapter(RedroidConfig{ComposeDir: dir, BootTimeout: 2 * time.Second})
+	for _, duringPoll := range []string{"no", "yes"} {
+		t.Setenv("EXIT_DURING_POLL", duringPoll)
+		if err := dev.BootAndWait(t.Context()); err == nil || !strings.Contains(err.Error(), "提前退出") || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected early exit, got %v", err)
+		}
+		if _, err := os.Stat(os.Getenv("POLLED")); (err == nil) != (duringPoll == "yes") {
+			t.Fatalf("unexpected ADB poll, exit during poll=%s: %v", duringPoll, err)
+		}
+	}
+}
+
+func TestBootExitCodeAndSlowADB(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("POLLS", filepath.Join(dir, "polls"))
+	for name, script := range map[string]string{
+		"docker": `case "$*" in
+'compose up -d redroid') echo "redroid exited with code $EXIT_CODE" >&2; exit 1;;
+'compose --profile web ps --services --status running') if [ -z "$EXIT_CODE" ]; then echo redroid; fi;;
+*) exit 64;;
+esac`,
+		"adb": `case "$*" in
+*'shell getprop sys.boot_completed')
+  echo x >> "$POLLS"
+  if [ "$(wc -l < "$POLLS")" -ge 3 ]; then echo 1; fi;;
+*'shell pm path android') echo package:/system/framework/framework-res.apk;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dev := NewRedroidAdapter(RedroidConfig{ComposeDir: dir, BootTimeout: 5 * time.Second})
+	for _, code := range []string{"0", "129"} {
+		t.Setenv("EXIT_CODE", code)
+		if err := dev.BootAndWait(t.Context()); err == nil || !strings.Contains(err.Error(), "退出码 "+code) {
+			t.Fatalf("expected code %s, got %v", code, err)
+		}
+	}
+	t.Setenv("EXIT_CODE", "")
+	if err := dev.BootAndWait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if polls, err := os.ReadFile(os.Getenv("POLLS")); err != nil || string(polls) != "x\nx\nx\n" {
+		t.Fatalf("slow ADB polls %q: %v", polls, err)
 	}
 }

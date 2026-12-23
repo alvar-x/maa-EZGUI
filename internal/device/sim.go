@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ type SimConfig struct {
 	BootDelay, LaunchDelay, ScreenDelay, ShutdownDelay                 time.Duration
 	BootError, LaunchError, PrelaunchError, ScreenError, ShutdownError error
 	InitialProbe                                                       domain.DeviceProbe
+	BootExitCode                                                       *int
 }
 
 type SimAdapter struct {
@@ -64,6 +66,12 @@ func (dev *SimAdapter) change(ctx context.Context, delay time.Duration, fault er
 }
 
 func (dev *SimAdapter) BootAndWait(ctx context.Context) error {
+	if code := dev.cfg.BootExitCode; code != nil {
+		if err := dev.change(ctx, 0, nil, false, func() { dev.probe = domain.DeviceProbe{}; dev.game = "" }); err != nil {
+			return err
+		}
+		return bootExited(strconv.Itoa(*code))
+	}
 	return dev.change(ctx, dev.cfg.BootDelay, dev.cfg.BootError, false, func() {
 		dev.probe.ContainerRunning, dev.probe.ADBConnected, dev.probe.BootCompleted = true, true, true
 	})

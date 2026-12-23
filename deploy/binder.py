@@ -44,8 +44,11 @@ def ensure_fs(root):
                 raise RuntimeError(f"无效的 Binder 节点 {path}")
 
 
-def rules(root, devices):
+def rules(root, devices, privileged=False):
     lines = []
+    if privileged:
+        lines.append("lxc.cap.drop =")
+        lines.append("lxc.apparmor.profile = unconfined")
     for name, dev in zip(NAMES, devices):
         lines.append(f"lxc.cgroup2.devices.allow = c {os.major(dev)}:{os.minor(dev)} rwm")
         lines.append(f"lxc.mount.entry = {root}/{name} dev/{name} none bind,create=file 0 0")
@@ -65,10 +68,12 @@ def prepare(ctid, uid):
     for name in NAMES:
         node = root / name
         os.chown(node, uid, uid)
-        node.chmod(0o600)
+        # Android servicemanager and apps run as non-root inside the CT; keep
+        # binder-control 0600 and isolate nodes inside this CT's private mount.
+        node.chmod(0o666)
         devices.append(node.stat().st_rdev)
     with tempfile.NamedTemporaryFile(mode="w", dir="/run", delete=False) as out:
-        out.write(rules(root, devices))
+        out.write(rules(root, devices, privileged=(uid == 0)))
     os.replace(out.name, f"/run/maa-ezgui-binder-{ctid}.conf")
 
 

@@ -682,6 +682,31 @@ paths:
       responses:
         "200": { $ref: '#/components/responses/UpdateStatus' }
         "409": { description: Device or update operation busy or no rollback available }
+  /updates/apk/upload:
+    post:
+      summary: Stream and install a local Bilibili APK (4 GiB maximum)
+      description: >
+        Requires an authenticated session. Verifies the Android signature, package,
+        ARM64 ABI and version code. Without a configured signer pin the upload must
+        match current official metadata. Custom sources require a pin.
+        First installation is supported. Existing installations require a newer version.
+      parameters:
+        - name: X-APK-Filename
+          in: header
+          required: true
+          description: Percent-encoded UTF-8 filename with .apk extension
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary, maxLength: 4294967296 }
+      responses:
+        "200": { $ref: '#/components/responses/UpdateStatus' }
+        "400": { description: Invalid file, insufficient disk space, verification or installation failed }
+        "401": { description: Login required }
+        "409": { description: Device or update operation busy }
+        "413": { description: APK exceeds 4 GiB }
   /updates/history/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
