@@ -77,6 +77,22 @@ func command(ctx context.Context, timeout time.Duration, dir, name string, args 
 	return strings.TrimSpace(string(output)), err
 }
 
+func commandCombined(ctx context.Context, timeout time.Duration, dir, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.WaitDelay = time.Second
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		err = fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+	}
+	return strings.TrimSpace(string(output)), err
+}
+
 func (dev *RedroidAdapter) compose(ctx context.Context, args ...string) (string, error) {
 	return command(ctx, 60*time.Second, dev.cfg.ComposeDir, "docker", append([]string{"compose"}, args...)...)
 }
@@ -85,7 +101,7 @@ func (dev *RedroidAdapter) adb(ctx context.Context, args ...string) (string, err
 	return command(ctx, 5*time.Second, "", "adb", append([]string{"-s", dev.cfg.ADBAddr}, args...)...)
 }
 
-func (dev *RedroidAdapter) Probe(ctx context.Context) (domain.DeviceProbe, error) {
+func (dev *RedroidAdapter) services(ctx context.Context) (domain.DeviceProbe, error) {
 	var probe domain.DeviceProbe
 	services, err := dev.compose(ctx, "--profile", "web", "ps", "--services", "--status", "running")
 	if err != nil {
@@ -93,6 +109,14 @@ func (dev *RedroidAdapter) Probe(ctx context.Context) (domain.DeviceProbe, error
 	}
 	probe.ContainerRunning = slices.Contains(strings.Fields(services), "redroid")
 	probe.ScreenRunning = slices.Contains(strings.Fields(services), "ws-scrcpy")
+	return probe, nil
+}
+
+func (dev *RedroidAdapter) Probe(ctx context.Context) (domain.DeviceProbe, error) {
+	probe, err := dev.services(ctx)
+	if err != nil {
+		return probe, err
+	}
 	if probe.ContainerRunning {
 		state, err := dev.adb(ctx, "get-state")
 		probe.ADBConnected = err == nil && state == "device"
@@ -111,19 +135,66 @@ func wait(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (dev *RedroidAdapter) BootAndWait(ctx context.Context) error {
-	boot, cancel := context.WithTimeout(ctx, dev.cfg.BootTimeout)
-	defer cancel()
-	probe, err := dev.Probe(boot)
+// The privileged helper only lists running services. Never confuse the
+// compose process status with the container's exit code.
+var composeExit = regexp.MustCompile(`(?i)\bredroid\s+exited (?:with code |\()([0-9]+)\b`)
+
+func bootExited(code string) error {
+	detail := "当前服务列表不提供退出码"
+	if code != "" {
+		detail = "退出码 " + code
+	}
+	return fmt.Errorf("%w（%s），请查看排障手册与兼容性记录", domain.ErrBootExited, detail)
+}
+
+func (dev *RedroidAdapter) redroidExitCode(ctx context.Context) string {
+	out, err := dev.compose(ctx, "ps", "-a", "--format", "{{.State}}:{{.ExitCode}}", "redroid")
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(out) {
+		state, code, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && (strings.EqualFold(state, "exited") || strings.EqualFold(state, "dead")) && code != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+func (dev *RedroidAdapter) checkBootRunning(ctx context.Context) error {
+	probe, err := dev.services(ctx)
 	if err != nil {
 		return err
 	}
 	if !probe.ContainerRunning {
-		if _, err := dev.compose(boot, "up", "-d", "redroid"); err != nil {
+		return bootExited(dev.redroidExitCode(ctx))
+	}
+	return nil
+}
+
+func (dev *RedroidAdapter) BootAndWait(ctx context.Context) error {
+	boot, cancel := context.WithTimeout(ctx, dev.cfg.BootTimeout)
+	defer cancel()
+	probe, err := dev.services(boot)
+	if err != nil {
+		return err
+	}
+	if !probe.ContainerRunning {
+		out, err := commandCombined(boot, 60*time.Second, dev.cfg.ComposeDir, "docker", "compose", "up", "-d", "redroid")
+		if err != nil {
+			out += "\n" + err.Error()
+		}
+		if match := composeExit.FindStringSubmatch(out); match != nil {
+			return bootExited(match[1])
+		}
+		if err != nil {
 			return err
 		}
 	}
 	for {
+		if err := dev.checkBootRunning(boot); err != nil {
+			return err
+		}
 		_, _ = command(boot, 5*time.Second, "", "adb", "connect", dev.cfg.ADBAddr)
 		completed, err := dev.adb(boot, "shell", "getprop", "sys.boot_completed")
 		if err == nil && completed == "1" {
@@ -143,6 +214,9 @@ func (dev *RedroidAdapter) BootAndWait(ctx context.Context) error {
 		if pingDNSReady(output, pingErr) {
 			break
 		}
+		if err := dev.checkBootRunning(network); err != nil {
+			return err
+		}
 		if output != "" {
 			lastDNSOut = output
 		} else if pingErr != nil {
@@ -156,7 +230,10 @@ func (dev *RedroidAdapter) BootAndWait(ctx context.Context) error {
 		}
 	}
 	if !probe.ContainerRunning {
-		return wait(ctx, dev.cfg.ColdBootSettle)
+		if err := wait(ctx, dev.cfg.ColdBootSettle); err != nil {
+			return err
+		}
+		return dev.checkBootRunning(ctx)
 	}
 	return ctx.Err()
 }

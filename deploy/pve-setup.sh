@@ -8,7 +8,7 @@ die() { echo "PVE 安装中止：$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
 bash pve-setup.sh [--create | --ctid ID] [--dry-run] [--yes]
-  --create          新建非特权 Debian 12 CT（默认），可同时指定 --ctid
+  --create          新建特权 Debian 12 CT（默认），可同时指定 --ctid
   --ctid ID         适配已停止的 Debian / Ubuntu CT，保留特权类型
   --hostname NAME   新建 CT 的主机名，默认 maa-ezgui-<CTID>
   --storage ID      CT 磁盘存储，默认优先 local-lvm
@@ -24,16 +24,17 @@ bash pve-setup.sh [--create | --ctid ID] [--dry-run] [--yes]
   --yes             跳过资源询问并确认执行
 HELP
 }
-unset cores memory disk
+unset cores memory disk token
 id='' hostname='' storage='' templates='' bridge=vmbr0 gpu=''
 repo=alvar-x/maa-EZGUI release=latest
-create=0 undo=0 dry=0 yes=0 local_files=0
+create=0 purge=0 undo=0 dry=0 yes=0 local_files=0
 while (($#)); do
   case $1 in
     --help|-h) usage; exit 0 ;;
     --local) local_files=1 ;;
     --create) create=1 ;;
     --rollback) undo=1 ;;
+    --purge-ct) purge=1 ;;
     --dry-run) dry=1 ;;
     --yes|-y) yes=1 ;;
     --ctid|--hostname|--storage|--templates|--bridge|--cores|--memory|--disk|--gpu|--repo|--release)
@@ -44,9 +45,10 @@ while (($#)); do
   esac
   shift
 done
+((!purge || undo)) || die '销毁需使用 pve-rollback.sh --purge-ct'
 if ((undo)); then [[ -n $id && $create == 0 && -z $gpu ]] || die '回退需单独指定 --ctid'; fi
 if [[ -z $id ]] && ((!dry && !yes && !create)); then
-  read -r -p '已有且已关机的 CT 编号（直接回车新建非特权 Debian 12）：' id || die '输入中断，已取消'
+  read -r -p '已有且已关机的 CT 编号（直接回车新建特权 Debian 12）：' id || die '输入中断，已取消'
 fi
 [[ -n $id ]] || create=1
 [[ -z $id || $id =~ ^[1-9][0-9]{2,8}$ ]] || die 'CTID 应为 100 到 999999999'
@@ -100,26 +102,49 @@ resource cores 'CPU 核心数' 4
 resource memory '内存 MiB（6144 MiB = 6 GiB）' 6144
 resource disk '磁盘 GiB' 40
 if ((create)); then
-  echo "新建 Debian 12 非特权 CT ${id:-自动编号}，主机名 ${hostname:-maa-ezgui-${id:-<CTID>}}，$cores 核 / $memory MiB / $disk GiB，$bridge DHCP，开机自启"
+  echo "新建 Debian 12 特权 CT ${id:-自动编号}，主机名 ${hostname:-maa-ezgui-${id:-<CTID>}}，$cores 核 / $memory MiB / $disk GiB，$bridge DHCP，开机自启"
   echo "模板存储 ${templates:-自动}，磁盘存储 ${storage:-自动}"
+elif ((purge)); then echo "危险：先撤销适配，再永久销毁 CT $id 和磁盘。仅允许本安装器创建的 CT。"
 elif ((undo)); then echo "撤销 CT $id 的适配，保留容器、游戏数据与备份"
-else echo "适配已停止的 CT $id，保留现有存储、网络和自启策略"; fi
+else echo "适配已停止的 CT $id，保留原特权类型、存储、网络和自启策略"; fi
+risk='共享内核风险：特权 LXC 与宿主机共享内核，容器被攻破可能危及宿主机。特权 LXC 待受控实机验收，强隔离请用独立 VM 运行 bootstrap.sh。'
 if ((!undo)); then
-  echo "启用 nesting，非特权 CT 启用 keyctl。独立 BinderFS，GPU：${gpu:-软件渲染}。完成后启动 CT，放入面板安装脚本。"
+  echo "$risk"
+  echo "启用 nesting，仅已有非特权 CT 启用 keyctl。保留默认 AppArmor 和能力限制。独立 BinderFS（0600），GPU：${gpu:-软件渲染}。完成后启动 CT，放入面板安装脚本。"
 fi
-if ((dry)); then echo '预演结束，未写入。正式执行时校验 PVE、存储、CT 状态及内核。'; exit 0; fi
+if ((dry && undo)); then
+  echo "只读核对 CT $id 的身份、停机状态、配置、BinderFS 和 systemd 文件。"
+  if [[ ! -d /var/lib/maa-ezgui-pve/$id || $EUID != 0 ]]; then
+    echo '冲突：缺少可读的适配记录，保留全部资源。'
+    exit 0
+  fi
+elif ((dry)); then echo '预演结束，未写入。正式执行时校验 PVE、存储、CT 状态及内核。'; exit 0; fi
 ((EUID == 0)) && [[ -d /etc/pve/lxc && -f /sys/fs/cgroup/cgroup.controllers ]] || die '需要在运行 cgroup v2 的 PVE 宿主机以 root 执行'
-for tool in pct pvesh pvesm pveam python3 systemctl perl flock findmnt; do command -v "$tool" >/dev/null || die "缺少 $tool"; done
+for tool in pct pvesh pvesm pveam python3 systemctl perl flock findmnt sha256sum; do command -v "$tool" >/dev/null || die "缺少 $tool"; done
 [[ $(uname -m) == x86_64 ]] || die '当前宿主机入口仅支持 x86_64 PVE'
 if [[ -z $id ]]; then id=$(pvesh get /cluster/nextid); fi
 [[ $id =~ ^[1-9][0-9]{2,8}$ ]] || die '无法获取 CTID'
-exec 9>"/run/maa-ezgui-setup-$id.lock"
-flock -n 9 || die '该 CT 正在配置'
+if ((!dry)); then
+  exec 9>>"/run/maa-ezgui-setup-$id.lock"
+  flock -n 9 || die '该 CT 正在配置'
+fi
 state=/var/lib/maa-ezgui-pve/$id
 unit=maa-ezgui-binder-$id.service
 drop=/etc/systemd/system/pve-container@$id.service.d
 mount=/dev/maa-ezgui-binder-$id
 conf=/etc/pve/lxc/$id.conf
+runtime=/run/maa-ezgui-binder-$id.conf
+for path in "${state%/*}" "$state" "$drop" "$mount"; do
+  [[ ! -L $path ]] || die "冲突：拒绝符号链接 $path"
+  if [[ -e $path ]]; then
+    [[ -d $path && $(stat -c %u "$path") == 0 ]] && (( (8#$(stat -c %a "$path") & 022) == 0 )) || die "冲突：不安全目录 $path"
+  fi
+done
+if ((undo)) && [[ ! -d $state ]]; then
+  echo '冲突：无活动适配记录（可能已撤销），保留全部资源。'
+  ((!purge)) || die '没有创建凭据，禁止销毁'
+  exit 0
+fi
 choose_store() {
   local list
   list=$(pvesm status --content "$1" | awk '$3=="active"{print $1}')
@@ -128,7 +153,10 @@ choose_store() {
   elif [[ -n $list ]]; then echo "${list%%$'\n'*}"
   else die "没有支持 $1 的存储"; fi
 }
-if ((create)); then
+if [[ -e $state/destroyed || -L $state/destroyed ]]; then
+  ((purge)) && [[ ! -e $conf && -f $state/destroyed && ! -L $state/destroyed ]] ||
+    die '冲突：存在待清理的销毁记录，请核对 CTID 是否已复用'
+elif ((create)); then
   [[ ! -e $conf && ! -e $state && -d /sys/class/net/$bridge/bridge ]] || die 'CTID 已占用、存在旧状态或网桥不可用'
   hostname=${hostname:-maa-ezgui-$id}
   if [[ -e /var/lib/lxc/$id || -L /var/lib/lxc/$id ]]; then
@@ -142,18 +170,37 @@ else
   [[ -f $conf && $(pct status "$id") == 'status: stopped' ]] || die '请确认目标 CT 位于本机且已停止，脚本不会强制关机'
 fi
 if [[ -n $gpu ]]; then [[ -c /dev/dri/$gpu ]] || die '指定的 GPU 不存在'; fi
-if ((!yes)); then
-  read -r -p "确认执行以上操作（CT $id）？[y/N] " answer || die '输入中断，已取消'
+if ((!undo)); then echo "$risk"; fi
+if ((!yes && !dry)); then
+  read -r -p "确认执行上述适配或撤销操作（CT $id）？[y/N] " answer || die '输入中断，已取消'
   [[ ${answer,,} == y || ${answer,,} == yes ]] || die '已取消'
 fi
 
 # Modify only the live configuration under the same lock as pct. Preserve
 # snapshot sections, unrelated features and any other device mappings.
 configure() {
-  perl -MPVE::LXC -MPVE::LXC::Config -MPVE::Cluster -MJSON::PP - "$id" "$state" "$gpu" "$1" <<'PERL'
+  perl -MPVE::LXC -MPVE::LXC::Config -MPVE::Cluster -MJSON::PP - "$id" "$state" "$gpu" "$1" "${token:-}" "$purge" <<'PERL'
 use strict;
 use warnings;
-my ($id, $state, $gpu, $action) = @ARGV;
+use Digest::SHA qw(sha256_hex);
+my ($id, $state, $gpu, $action, $token, $purge) = @ARGV;
+my $json = JSON::PP->new->canonical->utf8;
+# Compare the complete logical configuration, excluding PVE's raw file digest
+# and reversing only the changes made by this transaction.
+sub fingerprint {
+    my ($c, $edit) = @_;
+    my %base = %$c;
+    delete $base{digest};
+    if ($edit) {
+        $base{lxc} = [@{$base{lxc}}];
+        pop @{$base{lxc}};
+        if (defined $edit->{before}) { $base{features} = $edit->{before} }
+        else { delete $base{features} }
+        delete $base{$edit->{key}} if $edit->{key};
+    }
+    delete $base{lxc} unless @{$base{lxc} // []};
+    return sha256_hex($json->encode(\%base));
+}
 my $class = 'PVE::LXC::Config';
 my $include = "/run/maa-ezgui-binder-$id.conf";
 my $file = "$state/change.json";
@@ -174,6 +221,17 @@ $class->lock_config($id, sub {
         die "CT identity changed\n" if $change->{rootfs} ne $c->{rootfs} || $change->{uid} != $uid;
         die "GPU selection changed, roll back first\n" if $gpu && $gpu ne $change->{gpu};
     }
+    if ($change && defined $change->{created_by}) {
+        die "CT configuration or identity changed\n" unless $change->{ctid} eq $id
+            && (!@own || $raw[-1]->[1] eq $include)
+            && $change->{fingerprint} eq fingerprint($c, @own ? $change : undef);
+    }
+    if ($purge) {
+        die "No matching installer creation proof\n" unless $change && !$uid
+            && ($change->{created_by} // '') eq 'pve-setup'
+            && ($change->{token} // '') =~ /^maa-ezgui-[0-9a-f-]{36}$/
+            && ($c->{description} // '') =~ /^\Q$change->{token}\E\s*$/;
+    }
     if (@own) {
         die "Managed configuration changed, inspect backup\n" unless $change && @own == 1
             && ($c->{features} // '') eq $change->{after}
@@ -185,7 +243,7 @@ $class->lock_config($id, sub {
             delete $c->{$change->{key}} if $change->{key};
             $class->write_config($id, $c);
         }
-    } elsif ($action eq 'undo') {
+    } elsif ($action eq 'undo' || $action eq 'verify') {
         die "Missing configuration backup\n" unless $change && ($c->{features} // '') eq ($change->{before} // '');
     } else {
         die "Custom ID map, include or Binder mapping requires review\n"
@@ -195,6 +253,14 @@ $class->lock_config($id, sub {
         push @features, 'nesting=1';
         push @features, 'keyctl=1' if $uid;
         my $edit = {rootfs=>$c->{rootfs}, uid=>$uid, before=>$c->{features}, after=>join(',',@features), gpu=>$gpu};
+        if (!$change || defined $change->{created_by}) {
+            die "Unexpected creation token\n" if $token && ($c->{description} // '') !~ /^\Q$token\E\s*$/;
+            $edit->{created_by} = $change ? $change->{created_by} : ($token ? 'pve-setup' : 'existing');
+            $edit->{token} = $change ? $change->{token} : ($token // '');
+            $edit->{ctid} = "$id";
+            $edit->{hostname} = $c->{hostname};
+            $edit->{fingerprint} = fingerprint($c, undef);
+        }
         if ($gpu) {
             die "Existing GPU mapping\n" if grep { /^dev\d+$/ && $c->{$_} =~ m{/dev/dri/} } keys %$c;
             my ($key) = grep { $class->option_exists($_) && !exists $c->{$_} } map { "dev$_" } 0..255;
@@ -202,13 +268,16 @@ $class->lock_config($id, sub {
             $edit->{key} = $key;
             $edit->{value} = $c->{$key} = "/dev/dri/$gpu,mode=0660";
         }
-        if ($action eq 'apply') {
-            my $json = JSON::PP->new->canonical;
+        if ($action eq 'plan' || $action eq 'apply') {
             die "Previous transaction differs\n" if $change && $json->encode($change) ne $json->encode($edit);
-            open my $out, '>', "$file.new" or die $!;
-            print $out $json->encode($edit);
-            close $out or die $!;
-            rename "$file.new", $file or die $!;
+            if (!$change) {
+                open my $out, '>', "$file.new" or die $!;
+                print $out $json->encode($edit);
+                close $out or die $!;
+                rename "$file.new", $file or die $!;
+            }
+        }
+        if ($action eq 'apply') {
             $c->{features} = $edit->{after};
             push @raw, ['lxc.include', $include];
             $c->{lxc} = \@raw;
@@ -220,15 +289,143 @@ $class->lock_config($id, sub {
 PERL
 }
 
+state_digest() (
+  cd "$state"
+  sha256sum original.conf change.json binder.py service drop-in
+)
+
+# Old transactions predate the checksum and creation proof. They can only
+# undo the fields recorded in change.json, never dispose of a CT.
+check_state() {
+  local pair path file
+  for file in original.conf change.json binder.py service drop-in; do
+    path=$state/$file
+    [[ -f $path && ! -L $path && $(stat -c %u "$path") == 0 ]] || die "冲突：记录不完整 $path"
+  done
+  if [[ -e $state/checksum || -L $state/checksum ]]; then
+    [[ -f $state/checksum && ! -L $state/checksum ]] && state_digest | cmp -s - "$state/checksum" || die '冲突：适配记录已改变'
+  elif ((purge)) || grep -q '"created_by"' "$state/change.json"; then
+    die '冲突：缺少受信的创建或适配记录'
+  fi
+  for pair in "service:/etc/systemd/system/$unit" "drop-in:$drop/50-maa-ezgui.conf"; do
+    path=${pair#*:}
+    if [[ -e $path || -L $path ]]; then
+      [[ -f $path && ! -L $path && $(stat -c %u:%g:%a "$path") == 0:0:644 ]] &&
+        cmp -s "$state/${pair%%:*}" "$path" || die "冲突：服务配置已改变 $path"
+    elif [[ -f $state/applied ]]; then
+      die "冲突：服务配置已丢失 $path"
+    fi
+  done
+}
+
+# /run and device numbers are regenerated on every boot. Verify the current
+# rules against the actual devices, without executing code from the backup.
+check_mount() {
+  python3 -I -B - "$mount" "$runtime" "$uid" <<'PYTHON'
+import os, pathlib, stat, sys
+root, runtime = map(pathlib.Path, sys.argv[1:3])
+uid = int(sys.argv[3])
+mounts = [line.split() for line in pathlib.Path("/proc/self/mountinfo").read_text().splitlines()]
+matches = [m for m in mounts if m[4] == str(root) or m[4].startswith(str(root) + "/")]
+if not matches and not os.path.lexists(runtime):
+    if root.exists() and any(root.iterdir()):
+        sys.exit(f"冲突：未挂载的目录含未知文件 {root}")
+    sys.exit(0)
+if len(matches) != 1 or matches[0][4] != str(root) or matches[0][matches[0].index("-")+1] != "binder":
+    sys.exit("冲突：BinderFS 挂载与记录不符")
+if os.path.lexists(runtime):
+    info = runtime.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or stat.S_IMODE(info.st_mode) != 0o600:
+        sys.exit("冲突：Binder 规则文件不安全")
+    expected = ""
+    for name in ("binder", "hwbinder", "vndbinder"):
+        node = root / name
+        info = node.lstat()
+        if (not stat.S_ISCHR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_uid != uid or info.st_gid != uid):
+            sys.exit(f"冲突：设备权限已变化 {node}")
+        dev = info.st_rdev
+        expected += f"lxc.cgroup2.devices.allow = c {os.major(dev)}:{os.minor(dev)} rwm\n"
+        expected += f"lxc.mount.entry = {node} dev/{name} none bind,create=file 0 0\n"
+    if runtime.read_text() != expected:
+        sys.exit("冲突：Binder 规则已变化")
+print("mounted")
+PYTHON
+}
+
+cleanup_deleted_ct() {
+  [[ ! -e $conf && ! -L $conf ]] && pvesh get /cluster/nextid --vmid "$id" >/dev/null ||
+    die '无法确认集群中 CT 编号已释放，保留剩余文件'
+  python3 -I -B - "/var/lib/lxc/$id" "$1" <<'PYTHON'
+import os, pathlib, stat, sys
+root = pathlib.Path(sys.argv[1])
+if not os.path.lexists(root):
+    sys.exit(0)
+info = root.lstat()
+if (not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o022
+        or f"{info.st_dev}:{info.st_ino}" != sys.argv[2]):
+    sys.exit(f"冲突：目录身份改变，保留 {root}")
+for line in pathlib.Path("/proc/self/mountinfo").read_text().splitlines():
+    target = line.split()[4]
+    if target == str(root) or target.startswith(str(root) + "/"):
+        sys.exit(f"冲突：仍有活动挂载，保留 {root}")
+for path in root.iterdir():
+    mode = path.lstat().st_mode
+    if path.name == "rules.seccomp" and stat.S_ISREG(mode):
+        path.unlink()
+    elif path.name == "passthrough" and stat.S_ISDIR(mode) and not any(path.iterdir()):
+        path.rmdir()
+    else:
+        print(f"保留未知或非空项目 {path!r}", file=sys.stderr)
+if not any(root.iterdir()):
+    root.rmdir()
+PYTHON
+}
+
+if [[ -d $state ]]; then check_state; fi
+if [[ -f $state/destroyed ]]; then
+  # A previous pct destroy succeeded but a mount or cluster check blocked cleanup.
+  read -r deleted_id dir_identity checksum <"$state/destroyed"
+  [[ $deleted_id == "$id" && $dir_identity =~ ^[0-9]+:[0-9]+$ && $checksum == "$(sha256sum < "$state/checksum")" ]] &&
+    grep -q '"created_by":"pve-setup"' "$state/change.json" || die '冲突：无法核对销毁记录'
+  if ((dry)); then echo 'CT 已销毁，仅重试已知残留清理。'; exit 0; fi
+  cleanup_deleted_ct "$dir_identity"
+  mv -T "$state" "$state.backup-$(date +%s%N)"
+  exit 0
+fi
 if ((undo)); then
-  [[ -f $state/original.conf && -f $state/change.json ]] || die '没有匹配的适配记录'
+  uid=$(configure verify) || die '冲突：CT 身份、创建凭据或配置不匹配，保留资源'
+  if ((dry)); then
+    check_mount >/dev/null || die '冲突：保留 BinderFS 及全部适配'
+    echo '预演结束，记录匹配，未写入。'
+    exit 0
+  fi
+  if ((purge)); then
+    echo "危险：永久删除 CT $id 的全部磁盘、游戏和面板数据，无法撤销！"
+    read -r -p "再次输入 CTID $id 确认永久销毁：" answer || die '输入中断，已取消'
+    [[ $answer == "$id" ]] || die '编号不符，已取消'
+  fi
+  check_state
+  mounted=$(check_mount) || die '冲突：挂载已变化'
   configure undo >/dev/null
+  rm -f -- "$state/applied"
   rm -f -- "$drop/50-maa-ezgui.conf" "/etc/systemd/system/$unit"
   systemctl daemon-reload
-  if findmnt -n -M "$mount" -t binder >/dev/null; then umount "$mount"; fi
-  rm -f -- "/run/maa-ezgui-binder-$id.conf"
+  rm -f -- "$runtime"
+  if [[ $mounted == mounted ]]; then umount "$mount"; fi
+  if [[ -d $mount ]]; then rmdir -- "$mount" || die '挂载目录非空，保留现场'; fi
+  if ((purge)); then
+    dir_identity=$(stat -c %d:%i "/var/lib/lxc/$id" 2>/dev/null || true)
+    configure verify >/dev/null
+    pct destroy "$id"
+    printf '%s %s %s\n' "$id" "${dir_identity:-0:0}" "$(sha256sum < "$state/checksum")" >"$state/destroyed.new"
+    mv -T "$state/destroyed.new" "$state/destroyed"
+    cleanup_deleted_ct "$dir_identity"
+    echo "已销毁 CT $id。"
+  else
+    echo '已撤销透传。CT 保持关机，未删除任何容器。'
+  fi
   mv -T "$state" "$state.backup-$(date +%s%N)"
-  echo '已撤销透传。CT 保持关机，未删除任何容器。'
   exit 0
 fi
 
@@ -279,7 +476,7 @@ with open(sys.argv[1], "rb") as f:
 if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
     sys.exit("本地包不是 Linux amd64 二进制，请核对架构。")
 ELF
-  files=(install.sh doctor.sh binder.py docker-compose.yml Dockerfile.ws-scrcpy .env.example maa-ezgui-docker-helper.sh maa-ezgui-panel-update-helper.sh sudoers.d-maa-ezgui maa-ezgui.service)
+  files=(install.sh bootstrap-rollback.sh doctor.sh binder.py docker-compose.yml Dockerfile.ws-scrcpy .env.example maa-ezgui-docker-helper.sh maa-ezgui-panel-update-helper.sh sudoers.d-maa-ezgui maa-ezgui.service)
   for file in "${files[@]}"; do [[ -s $src/$file ]] || die "本地缺少 $file"; done
 else
   command -v curl >/dev/null || die '缺少 curl，可改用完整解压包的 --local 模式'
@@ -296,9 +493,15 @@ else
 fi
 [[ -s $src/binder.py && -s $src/bootstrap.sh ]] || die '缺少配套脚本'
 if ((!create)); then uid=$(configure check); fi
+if [[ ! -d $state ]]; then
+  for path in "/etc/systemd/system/$unit" "$drop/50-maa-ezgui.conf" "$runtime" "$mount"; do
+    [[ ! -e $path && ! -L $path ]] || die "冲突：已存在 $path"
+  done
+fi
 if ! grep -qw binder /proc/filesystems; then modprobe binder_linux || die 'PVE 内核缺少 binder_linux'; fi
 grep -qw binder /proc/filesystems || die '当前内核没有 binderfs 支持'
 if ((create)); then
+  token="maa-ezgui-$(cat /proc/sys/kernel/random/uuid)"
   pveam update
   template=$(pveam available --section system | awk '$2 ~ /^debian-12-standard_[-+.0-9]+_amd64[.]tar[.](zst|xz|gz)$/ {print $2}' | sort -V | tail -1)
   [[ -n $template ]] || die 'PVE 未提供 Debian 12 amd64 模板'
@@ -309,38 +512,50 @@ if ((create)); then
   # Allow the mapped tar process to traverse directories created by pct.
   (
     umask 022
-    pct create "$id" "$volume" --hostname "$hostname" --unprivileged 1 --onboot 1 \
+    pct create "$id" "$volume" --hostname "$hostname" --unprivileged 0 --description "$token" --onboot 1 \
       --cores "$cores" --memory "$memory" --rootfs "$storage:$disk" --net0 "name=eth0,bridge=$bridge,ip=dhcp"
   )
   echo "已创建 CT $id。若后续失败，请保留容器并用 --ctid $id 重试。"
   uid=$(configure check)
 fi
 [[ $uid == 0 || $uid == 100000 ]] || die '无法确定容器 UID 映射'
-if [[ ! -f $state/original.conf ]]; then
-  [[ ! -e /etc/systemd/system/$unit && ! -e $drop/50-maa-ezgui.conf ]] || die '存在非本次安装的服务配置'
-  install -d -m 0700 "$state"
+# Publish the complete record before making any adaptations. Interrupted
+# staging never masks a valid installation or claims another CT's resources.
+if [[ ! -d $state ]]; then
+  mkdir -p "${state%/*}"
+  final_state=$state
+  state=$(mktemp -d "$state.prepare.XXXXXXXX")
   install -m 0600 "$conf" "$state/original.conf"
-fi
-install -m 0600 "$src/binder.py" "$state/binder.py"
-python3 -I -B "$state/binder.py" --ctid "$id" --uid "$uid"
-cat >"$state/service" <<UNIT
+  configure plan >/dev/null
+  install -m 0600 "$src/binder.py" "$state/binder.py"
+  cat >"$state/service" <<UNIT
 [Unit]
 Description=Prepare private Android Binder devices for CT $id
 Before=pve-container@$id.service
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B $state/binder.py --ctid $id --uid $uid
+ExecStart=/usr/bin/python3 -I -B $final_state/binder.py --ctid $id --uid $uid
 UNIT
-cat >"$state/drop-in" <<UNIT
+  cat >"$state/drop-in" <<UNIT
 [Unit]
 Requires=$unit
 After=$unit
 UNIT
+  state_digest >"$state/checksum"
+  mv -T "$state" "$final_state"
+  state=$final_state
+else
+  configure plan >/dev/null
+  check_mount >/dev/null
+  cmp -s "$src/binder.py" "$state/binder.py" || die 'Binder 脚本版本不同，请先撤销适配'
+fi
+python3 -I -B "$state/binder.py" --ctid "$id" --uid "$uid"
 mkdir -p "$drop"
 install -m 0644 "$state/service" "/etc/systemd/system/$unit"
 install -m 0644 "$state/drop-in" "$drop/50-maa-ezgui.conf"
 systemctl daemon-reload
 configure apply >/dev/null
+touch "$state/applied"
 pct start "$id" || die "CT 启动失败，检查 pve-container@$id 和 $unit 日志，或在关机后 --rollback --ctid $id"
 for _ in {1..45}; do
   if pct exec "$id" -- test -d /run/systemd/system 2>/dev/null; then break; fi

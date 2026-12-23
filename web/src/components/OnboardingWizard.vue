@@ -86,7 +86,7 @@ watch(
               </button>
               <button type="button" class="ez-press" :disabled="busy" @click="refresh({ arknightsInstalled: true })">我已安装</button>
               <p v-if="showInstall" class="basis-full pt-1">
-                首次安装可在「设置」中检查 B 服 APK 更新并点击「立即更新 APK」，也可在「屏幕」上传可信 APK。官方下载无需手填证书指纹。
+                在「设置」的 B 服 APK 区域点击「立即更新 APK」下载安装，或点「上传本地 APK」安装最大 4 GiB 的安装包。「屏幕」的普通文件上传上限为 256 MiB。
               </p>
             </template>
             <template v-else-if="step.actionKind === 'login'">

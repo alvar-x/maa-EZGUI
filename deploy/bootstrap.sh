@@ -206,6 +206,7 @@ command -v curl >/dev/null || required+=(curl)
 if [[ ! -x /usr/bin/sudo ]] || ! command -v visudo >/dev/null; then required+=(sudo); fi
 [[ -s /etc/ssl/certs/ca-certificates.crt ]] || required+=(ca-certificates)
 python3 -I -B -c 'import tarfile, json' 2>/dev/null || required+=(python3)
+for tool in tar gzip; do command -v "$tool" >/dev/null || required+=("$tool"); done
 for tool in aapt apksigner; do command -v "$tool" >/dev/null || optional+=("$tool"); done
 echo "缺少的必需软件包：${required[*]:-无}"
 echo "可选软件包（软件源提供时安装）：${optional[*]:-无}"
@@ -218,10 +219,22 @@ if ((!apt)); then
   if [[ " ${required[*]} " == *' docker-compose-plugin '* ]]; then
     echo 'Docker 引擎和 Compose 插件安装说明： https://docs.docker.com/engine/install/'
   fi
+  if ((!dry && ${#required[@]})); then die "请先手动安装必需依赖：${required[*]}"; fi
 elif ((${#required[@]} + ${#optional[@]})); then
-  confirm '更新 APT 软件包索引并安装上述缺失的依赖？'
-  show apt-get update
-  if ((!dry)); then apt-get update; fi
+  refresh=1
+  if ((${#required[@]})); then
+    confirm '更新 APT 索引并安装上述必需依赖？'
+  elif ! approved '仅缺少可选依赖，更新 APT 索引？'; then
+    refresh=0
+  fi
+  if ((refresh)); then
+    show apt-get update
+    if ((!dry)) && ! apt-get update; then
+      ((${#required[@]} == 0)) || die 'APT 索引更新失败，请检查软件源和网络。'
+      echo 'APT 索引更新失败，跳过可选依赖。' >&2
+      refresh=0
+    fi
+  fi
   packages=()
   for pkg in "${required[@]}"; do
     case $pkg in
@@ -236,13 +249,28 @@ elif ((${#required[@]} + ${#optional[@]})); then
     esac
     packages+=("$pkg")
   done
-  for pkg in "${optional[@]}"; do
-    if available "$pkg"; then packages+=("$pkg"); else echo "软件源未提供此可选包，已跳过：$pkg"; fi
-  done
   if ((${#packages[@]})); then
     show DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${packages[@]}"
-    if ((!dry)); then DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${packages[@]}"; fi
+    if ((!dry)) && ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${packages[@]}"; then
+      die "APT 安装必需依赖失败：${packages[*]}"
+    fi
   fi
+  extras=()
+  for pkg in "${optional[@]}"; do
+    if ((refresh)) && available "$pkg"; then extras+=("$pkg"); else echo "跳过不可用的可选包：$pkg"; fi
+  done
+  if ((${#extras[@]})) && approved "安装可选依赖 ${extras[*]}？"; then
+    # An unavailable APK tool must not prevent installing Ubuntu's Binder module.
+    for pkg in "${extras[@]}"; do
+      show DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "$pkg"
+      if ((!dry)) && ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "$pkg"; then
+        echo "可选依赖安装失败，继续安装：$pkg" >&2
+      fi
+    done
+  fi
+fi
+if ! command -v aapt >/dev/null || ! command -v apksigner >/dev/null; then
+  echo '若缺少 aapt 或 apksigner，APK 本地验签和更新将不可用，面板、Redroid 和 MAA 可继续安装。手动补装：sudo apt-get install -y aapt apksigner' >&2
 fi
 # Never unpack archive paths with tar as root. Accept regular files and
 # directories only, with bounded sizes, unique relative names and fixed modes.
@@ -398,37 +426,7 @@ if ((!local_stack)) || [[ -z $binary ]]; then
 fi
 if ((missing && !container && !dry)); then
   confirm '准备本机 Binder 设备并在重启时恢复？'
-  [[ -f $src/binder.py ]] || die '缺少 binder.py，请使用配套发布包。'
-  install -D -m 0644 "$src/binder.py" /usr/local/lib/maa-ezgui/binder.py
-  install -m 0644 /dev/stdin /etc/systemd/system/maa-ezgui-binder.service <<'UNIT'
-[Unit]
-Description=Prepare Android Binder devices for maa-EZGUI
-Before=maa-ezgui.service
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 -I -B /usr/local/lib/maa-ezgui/binder.py
-RemainAfterExit=yes
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload
-  systemctl enable --now maa-ezgui-binder.service || die 'Binder 准备失败，请确认内核包含 binder_linux 和 binderfs。'
-fi
-if ((!dry)); then
-  python3 -I -B - <<'CHECK'
-import os, stat
-try:
-    os.close(os.memfd_create("maa-check"))
-    for name in ("binder", "hwbinder", "vndbinder"):
-        path = "/dev/binderfs/" + name
-        if not os.path.exists(path):
-            path = "/dev/" + name
-        if not stat.S_ISCHR(os.lstat(path).st_mode):
-            raise SystemExit(f"不是 Binder 字符设备：{path}")
-        os.close(os.open(path, os.O_RDWR | os.O_NOFOLLOW))
-except (OSError, AttributeError) as exc:
-    raise SystemExit(f"无法使用 memfd 或 Binder：{exc}。请检查内核、设备映射和 cgroup 权限。")
-CHECK
+  installer+=(--prepare-binder)
 fi
 installer+=(--binary "$binary")
 echo '检查 Compose 端口、按需启动策略和设备挂载，安装受限 helper、面板服务和可选投屏镜像。'

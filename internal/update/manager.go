@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -426,6 +427,29 @@ func (m *Manager) transition(ctx context.Context, c *store.UpdateCandidate, stat
 	return nil
 }
 
+func (m *Manager) discover(ctx context.Context, kind string) (v Manifest, identity string, err error) {
+	defer func() {
+		if err != nil && kind == "apk" {
+			err = fmt.Errorf("APK 清单查询失败：%w", safeAPKError(err))
+		}
+	}()
+	v, err = m.Source.Discover(ctx, kind)
+	if err != nil {
+		return v, "", err
+	}
+	u, err := url.Parse(v.URL)
+	if err != nil || u == nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return v, "", errors.New("无效更新下载地址")
+	}
+	if digest, prefixed := strings.CutPrefix(v.SHA256, "sha256:"); prefixed && digest != "" {
+		v.SHA256 = digest
+	}
+	v.SHA256 = strings.ToLower(v.SHA256)
+	v.MD5 = strings.ToLower(v.MD5)
+	identity, err = v.identity(kind)
+	return v, identity, err
+}
+
 func (m *Manager) Check(ctx context.Context, kind string) error {
 	if !m.mu.TryLock() {
 		return store.ErrConflict
@@ -450,25 +474,15 @@ func (m *Manager) check(ctx context.Context, kind string) (err error) {
 		err = errors.Join(err, m.write(save, "update.check."+kind, record))
 		m.publish(save)
 	}()
-	v, err := m.Source.Discover(ctx, kind)
-	if err != nil {
-		return err
-	}
-	u, err := url.Parse(v.URL)
-	if err != nil || u == nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
-		return errors.New("无效更新下载地址")
-	}
-	if digest, prefixed := strings.CutPrefix(v.SHA256, "sha256:"); prefixed && digest != "" {
-		v.SHA256 = digest
-	}
-	v.SHA256 = strings.ToLower(v.SHA256)
-	v.MD5 = strings.ToLower(v.MD5)
-	hash, err := v.identity(kind)
+	v, hash, err := m.discover(ctx, kind)
 	if err != nil {
 		return err
 	}
 	var current, known bool
 	if kind == "apk" {
+		if err := m.pruneAPKCache(apkCacheKey(v)); err != nil {
+			return err
+		}
 		installed, err := m.probeAPK(ctx)
 		if err != nil {
 			return err
@@ -620,12 +634,14 @@ func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
 		}
 		if verifier, ok := m.Verifier.(AndroidVerifier); ok && verifier.official && verifier.CertSHA256 == "" {
 			// Cached candidates may predate a switch from a custom manifest.
-			fresh, err := m.Source.Discover(ctx, "apk")
+			fresh, hash, err := m.discover(ctx, "apk")
 			if err != nil {
 				return err
 			}
-			hash, err := fresh.identity("apk")
-			if err != nil || hash != c.IdentityHash || fresh.VersionCode != v.VersionCode || fresh.Size != v.Size {
+			if hash != c.IdentityHash || fresh.VersionCode != v.VersionCode || fresh.Size != v.Size {
+				if err := m.pruneAPKCache(apkCacheKey(fresh)); err != nil {
+					return err
+				}
 				return errors.New("B 服官方清单已变化，请重新检查更新")
 			}
 			v = fresh
@@ -663,6 +679,10 @@ func (m *Manager) apply(ctx context.Context, kind string, force bool) error {
 }
 
 func (m *Manager) Tick(ctx context.Context) {
+	if m.mu.TryLock() {
+		_ = m.pruneAPKCache("")
+		m.mu.Unlock()
+	}
 	for _, kind := range []string{"maa", "apk", "panel"} {
 		if auto, _ := m.policy(ctx, kind); !auto {
 			continue
@@ -689,6 +709,15 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
+func (v Manifest) downloadDigest(kind string) (hash.Hash, string) {
+	// Bilibili provides MD5 for transport integrity. AndroidVerifier
+	// checks the APK signature and any configured certificate pin.
+	if kind == "apk" && v.SHA256 == "" {
+		return md5.New(), v.MD5
+	}
+	return sha256.New(), v.SHA256
+}
+
 func (m *Manager) download(ctx context.Context, kind string, v Manifest, dest string) error {
 	if _, err := v.fileHash(kind); err != nil {
 		return err
@@ -708,12 +737,7 @@ func (m *Manager) download(ctx context.Context, kind string, v Manifest, dest st
 	if err != nil {
 		return err
 	}
-	hash, expected := sha256.New(), v.SHA256
-	if kind == "apk" && v.SHA256 == "" {
-		// Bilibili provides MD5 for transport integrity. AndroidVerifier
-		// checks the APK signature and any configured certificate pin.
-		hash, expected = md5.New(), v.MD5
-	}
+	hash, expected := v.downloadDigest(kind)
 	pw := &progressWriter{
 		total:  v.Size,
 		now:    time.Now,

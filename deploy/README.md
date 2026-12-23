@@ -4,18 +4,27 @@
 
 ## PVE LXC
 
-实验性入口，尚未完成实机验收。目标是从联网的 PVE x86_64 主机开始，执行两个安装脚本后进入浏览器。需要 root、本机 cgroup v2、支持 BinderFS 的内核、可用的模板及 CT 存储。新建模式默认使用 `vmbr0` 和 DHCP，请先确认网络可信。只在独立测试环境试用。
+**特权 LXC 待受控实机验收。** 新建仅使用特权 Debian 12 LXC，与宿主机共享内核，容器被攻破可能危及宿主机。需要强隔离时请在独立 VM 运行 `bootstrap.sh`。目标是从联网的 PVE x86_64 主机开始，执行两个安装脚本后进入浏览器。需要 root、本机 cgroup v2、支持 BinderFS 的内核、可用的模板及 CT 存储。新建模式默认使用 `vmbr0` 和 DHCP，请先确认网络可信。只在独立测试环境试用。
 
-1. 从同一可信 Release 获取 `pve-setup.sh`，先用 `bash pve-setup.sh --dry-run` 查看计划。正式执行 `bash pve-setup.sh`，直接回车新建非特权 Debian 12 CT，或输入已关机的 Debian / Ubuntu CT 编号。独立脚本会校验同一发布源的 `binder.py` 与 `bootstrap.sh`。自行发布时指定 `--repo OWNER/REPO --release TAG`。
+1. 从同一可信 Release 获取 `pve-setup.sh`，先用 `bash pve-setup.sh --dry-run` 查看计划。正式执行 `bash pve-setup.sh`，直接回车新建特权 Debian 12 CT，或输入已关机的 Debian / Ubuntu CT 编号。独立脚本会校验同一发布源的 `binder.py` 与 `bootstrap.sh`。自行发布时指定 `--repo OWNER/REPO --release TAG`。
 2. 在 PVE 终端复制输出的 `pct exec … -- bash …` 命令。它会在目标 CT 中运行面板安装器，按提示确认。完成后在可信局域网访问 CT 地址的 8088 端口，设置管理员密码，按首次引导安装游戏、登录并测试。Redroid 由面板按需启动。
 
 新建时可指定编号和主机名，例如 `--create --ctid 221 --hostname maa-test`。回车采用自动编号和 `maa-ezgui-<CTID>`。若先前创建失败留下同编号的 LXC 目录，请选择其他空闲编号，脚本不会删除或放宽旧目录权限。只传 `--ctid` 表示适配已有容器。
 
-新建默认 4 核、6144 MiB、40 GiB，随宿主机启动。脚本逐项询问未指定的资源，回车、输入 `y` 或 `yes` 保留默认，也可直接填正整数（内存用 MiB，磁盘用 GiB）。最后核对汇总，输入 `y` 或 `yes` 才执行，直接回车取消。`--dry-run` 仅显示计划；`--yes` 跳过询问并确认执行。用 `--create --ctid 221 --storage local-lvm --templates local --bridge vmbr0 --cores 4 --memory 6144 --disk 40` 指定参数。默认软件渲染，支持 PVE 设备映射的版本可加 `--gpu renderD128`。已有 CT 用 `--ctid 221`，保留原特权类型、网络、存储和自启策略。脚本启用 nesting，非特权 CT 还启用 keyctl，两者会扩大容器可用的内核接口。自定义 UID 映射、冲突的设备配置、待应用变更等需单独核对。脚本不会自动改为特权模式或关闭 AppArmor。
+新建默认 4 核、6144 MiB、40 GiB，随宿主机启动。脚本逐项询问未指定的资源，回车、输入 `y` 或 `yes` 保留默认，也可直接填正整数（内存用 MiB，磁盘用 GiB）。最后核对汇总，输入 `y` 或 `yes` 才执行，直接回车取消。`--dry-run` 仅显示计划；`--yes` 跳过询问并确认执行。用 `--create --ctid 221 --storage local-lvm --templates local --bridge vmbr0 --cores 4 --memory 6144 --disk 40` 指定参数。默认软件渲染，支持 PVE 设备映射的版本可加 `--gpu renderD128`。已有 CT 用 `--ctid 221`，保留原特权类型、网络、存储和自启策略。脚本启用 nesting，非特权 CT 还启用 keyctl，两者会扩大容器可用的内核接口。自定义 UID 映射、冲突的设备配置、待应用变更等需单独核对。不转换已有 CT 的特权类型。保留默认 AppArmor 和能力限制，不改宿主机 sysctl。
 
 **本地版本验收**　将完整 amd64 发行包解压至可信目录，在包根目录运行 `bash deploy/pve-setup.sh --local --create`。它会将包内二进制和安装文件放入 CT，不会改用线上面板版本。模板、系统软件、镜像和 MAA 资源仍需网络。验收时先测无 GPU 的新 CT，再测其他环境。若必须手动补装依赖或修改配置才完成首次收菜，则验收未通过。还需验证 CT 和宿主机各自重启、两台 CT 设备隔离、排程去重和回退。
 
-**恢复与回退**　每台 CT 的私有 BinderFS 挂载在宿主机 `/dev/maa-ezgui-binder-<ID>`。对应的 `pve-container@<ID>.service` 在启动前调用一次准备服务，重新计算三个字符设备的授权并绑定到 CT 内的 `/dev/{binder,hwbinder,vndbinder}`。仅本机生效，迁移、克隆或复用编号前应先撤销适配。重试时用原编号加 `--ctid`，不要再次新建。需要回退时先关闭目标 CT，再执行 `bash pve-setup.sh --rollback --ctid 221`。脚本核对已管理字段后撤销改动并归档备份，保留 CT 和数据。若字段已被修改，请核对宿主机 `/var/lib/maa-ezgui-pve/<ID>/original.conf`，其中可能包含敏感信息，不要贴到 Issue。
+**恢复与回退**　每台 CT 的私有 BinderFS 挂载在宿主机 `/dev/maa-ezgui-binder-<ID>`。对应的 `pve-container@<ID>.service` 在启动前调用一次准备服务，重新计算三个字符设备的授权并绑定到 CT 内的 `/dev/{binder,hwbinder,vndbinder}`。仅本机生效，迁移、克隆或复用编号前应先撤销适配。重试时用原编号加 `--ctid`，不要再次新建。每个 CT 独立使用权限为 `0600` 的 Binder 设备。
+
+先关闭目标 CT，将同版 `pve-rollback.sh` 和 `pve-setup.sh` 放在同一可信目录，在 PVE 宿主机运行。
+
+```bash
+bash pve-rollback.sh --ctid 221 --dry-run
+bash pve-rollback.sh --ctid 221
+```
+
+默认只撤销适配，归档记录，保留 CT 和磁盘。旧版非特权 CT 仍可用 `bash pve-setup.sh --rollback --ctid 221`。若要**永久销毁 CT 和磁盘**，在首次回退时加 `--purge-ct`。仅限创建记录、CT 描述中的随机标记和配置指纹均匹配的新建 CT，`--yes` 也须再次输入 CTID。销毁成功后仅清理已确认无挂载的原目录内的 `rules.seccomp` 和空 `passthrough/`，保留未知文件、共享挂载、模板和备份。记录缺失或冲突时保留现场，请核对宿主机 `/var/lib/maa-ezgui-pve/<ID>/`，其中可能包含敏感信息，不要贴到 Issue。
 
 ## GitHub Release 首次安装
 
@@ -27,6 +36,7 @@ sudo bash bootstrap.sh
 ```
 
 - 交互安装时，下载版本可直接输入标签，回车或 `yes` 使用 latest。随后逐项选择补齐 APT 依赖、构建投屏镜像、准备 MAA、预拉取 Redroid。回车或 `yes` 保留默认，`no` 跳过该项（需自行提供相应依赖）。已指定的版本、已有完整本地包的版本和显式跳过的项目不再询问。汇总和后续系统操作的 `[y/N]` 提示须明确确认，回车取消。`--dry-run` 只读预检，`--yes` 自动确认。默认按需启动 Redroid。LXC 资源配额在宿主机配置。
+- APT 先安装必需包，失败会中止。可选包单独尝试，缺少 `aapt` 或 `apksigner` 影响 APK 本地验签和更新，可稍后执行 `sudo apt-get install -y aapt apksigner`。
 - 默认从 `alvar-x/maa-EZGUI` 的最新 Release 获取对应架构的归档和 `SHA256SUMS`。可用 `--repo owner/repo` 或 `MAA_EZGUI_REPO` 选择可信仓库，用 `--release v1.0.0` 固定版本。校验失败或归档含链接、越界路径时停止安装。校验清单和归档来自同一发布者，请确认发布者可信。
 - 两个安装脚本用 curl 下载时，单个文件含重试最长 4 小时，终端显示进度、速度和预计剩余时间。断线或连续 10 分钟低于 1 KiB/s 时会尝试断点续传，脚本退出后清理临时文件。MaaCore 和资源安装合计最长 4 小时，连续 10 分钟无输出且数据和缓存文件无变化时中止。
 - 在源码或已解压的发布目录中运行 `deploy/bootstrap.sh` 会优先使用 `--binary`、本地构建或随包二进制。独立脚本即使指定本地二进制，也需要下载配套安装文件。`--version` 只指定本地安装目录的版本名。
@@ -36,6 +46,12 @@ sudo bash bootstrap.sh
 - 打开 `http://localhost:8088` 设置管理员密码，按「总览」的首次引导完成投屏登录与单次任务验证。隐藏后可在「设置 → 节点能力诊断」重新打开。在「任务与排程」应用生效序列后，面板自动按时运行。
 - 引导通过受限 helper 的只读 `ps` 和 `check-redroid-image` 操作检查 Docker 与配置的镜像。旧版主机只更换面板二进制时，管理员还需核对并更新随包的 helper，保持 root 所有、权限 0755。旧主机启用面板自更新前，还需安装新版 `/opt/maa-ezgui/helpers/panel-update`、配套 sudoers 规则和 `maa-ezgui.service`。可在维护窗口从新版发行包重跑 `sudo bash deploy/install.sh`（不传新二进制），重启面板使服务配置生效。
 
+### 撤销 Linux 或 CT 内的标准安装
+
+先让面板空闲并关闭游戏设备，再从可信发行包运行 `sudo bash deploy/bootstrap-rollback.sh --dry-run`。核对后去掉 `--dry-run` 执行，`--yes` 跳过确认。面板版本回退仍用 `deploy/deploy.sh rollback`。
+
+安装器在 root 专用的 `/opt/maa-ezgui/install-state/` 记录原文件、权限、服务状态和安装结果。撤销时停用受管服务，恢复或移除面板和 Binder 服务、helper、sudoers、命令链接及参考栈文件，恢复原服务状态。没有记录、校验不符或受管文件有后续改动时保留现场，需人工核对。保留数据库和运行目录 `/var/lib/maa-ezgui`、游戏数据 `/srv/stacks/redroid/data`、用户配置、账号、发布版本、Docker、镜像和系统依赖。
+
 ### 生成发布包
 
 推送 `v*` 标签或手动运行 Release 工作流。手动运行时可指定标签，留空且选择分支时会生成手动预发布版本。流水线先执行门禁，再构建一次前端，生成双架构归档、独立脚本及校验清单。本地可在仓库根目录复现打包步骤。
@@ -43,9 +59,7 @@ sudo bash bootstrap.sh
 ```bash
 pnpm --dir web install --frozen-lockfile
 make web
-make release-bundle ARCH=amd64
-make release-bundle ARCH=arm64
-(cd dist/release && sha256sum maa-ezgui-linux-{amd64,arm64}.tar.gz bootstrap.sh pve-setup.sh binder.py > SHA256SUMS)
+make release-archive
 ```
 
 ## 离线演练

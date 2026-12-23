@@ -196,7 +196,8 @@ func (state *actor) startRun(run domain.Run, snapshot domain.RunSnapshot) error 
 			if booted {
 				current.state.DeviceState = domain.DeviceReady
 			} else {
-				current.state.DeviceState = domain.DeviceFault
+				current.state.DeviceState = failedBootState(err)
+				current.state.GraceUntil = nil
 			}
 			if err != nil || active.ctx.Err() != nil {
 				return current.finish(domain.ExecutionOutcome{FailureClass: "prelaunch"}, err)

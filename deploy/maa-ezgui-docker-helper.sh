@@ -14,6 +14,7 @@ case "$#:$*" in
     [[ -n $image && $image != *[[:space:]]* ]] || exit 1
     exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root /usr/bin/docker image inspect --format '{{.Id}}' -- "$image" >/dev/null ;;
   '7:compose --profile web ps --services --status running') compose --profile web ps --services --status running ;;
+  '6:compose ps -a --format {{.State}}:{{.ExitCode}} redroid') compose ps -a --format '{{.State}}:{{.ExitCode}}' redroid ;;
   '4:compose up -d redroid') compose up -d redroid ;;
   '6:compose --profile web up -d ws-scrcpy') compose --profile web up -d ws-scrcpy ;;
   '7:compose --profile web rm --stop --force ws-scrcpy') compose --profile web rm --stop --force ws-scrcpy ;;

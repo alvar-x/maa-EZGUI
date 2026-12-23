@@ -10,7 +10,7 @@ binary=''
 version=''
 dry=0
 build=1
-check_devices=0
+check_devices=0 prepare_binder=0
 doctor=1
 die() { printf 'Install aborted: %s\n' "$1" >&2; exit 1; }
 usage() {
@@ -22,6 +22,7 @@ Usage: deploy/install.sh [options]
   --compose-dir DIR         Must match the helper's /srv/stacks/redroid
   --skip-build-ws-scrcpy    Skip the optional local screen image build
   --check-devices           Check mount sources before a requested device start
+  --prepare-binder          Set up native Linux Binder (bootstrap only, outside CTs)
   --skip-doctor             Skip diagnostics, keep mandatory safety checks
   --help                    Show this help
 USAGE
@@ -33,6 +34,7 @@ while (($#)); do
     --skip-build-ws-scrcpy) build=0 ;;
     --enable-timer) echo 'Deprecated: --enable-timer is ignored. The panel schedules applied sequences automatically.' >&2 ;;
     --check-devices) check_devices=1 ;;
+    --prepare-binder) prepare_binder=1; check_devices=1 ;;
     --skip-doctor) doctor=0 ;;
     --binary|--version|--compose-dir)
       (($# >= 2)) && [[ -n $2 ]] || die 'Missing option value.'
@@ -91,6 +93,7 @@ if ((dry)); then
   echo 'Install reference stack under /srv/stacks/redroid, preserving custom Compose and service configuration.'
   if [[ ! -d /dev/dri ]]; then echo 'Reference stack only: set REDROID_GPU_MODE=guest and remove the /dev/dri mount.'; fi
   if [[ $(uname -m) == aarch64 ]]; then echo 'ARM64 experimental: use native Redroid 13 and remove x86 ABI overrides on the reference stack.'; fi
+  echo 'Record root-only installation backups under /opt/maa-ezgui/install-state.'
   echo 'Validate sudoers, install restricted Docker and panel update helpers (0755), sudoers (0440) and maa-ezgui.service, then reload systemd.'
   if ((build)); then echo 'Build the reference ws-scrcpy image if missing.'; fi
   if [[ -n $binary ]]; then echo 'Install immutable binary release and atomically switch current.'
@@ -112,6 +115,16 @@ local_docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || die 'Local Do
 systemctl show --property=Version >/dev/null 2>&1 || die 'A running systemd manager is required.'
 visudo -cf "$src/sudoers.d-maa-ezgui" >/dev/null || die 'Invalid sudoers rule.'
 
+# Keep the recorder and its allowlist with the corresponding rollback reader.
+source "$src/bootstrap-rollback.sh"
+tracked_install() (
+  local mode=$1 from=$2 dest=$3 tmp
+  tmp=$(mktemp "${dest%/*}/.maa-ezgui.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  install -o root -g root -m "$mode" -- "$from" "$tmp"
+  install_ledger replace "$dest" "$tmp"
+)
+
 # Reject symlinks and writable inputs along every privileged path. Do not
 # silently promote an existing untrusted file or directory to root ownership.
 trusted() {
@@ -130,7 +143,7 @@ normalize_managed() {
   [[ $(stat -c %g:%a -- "$path") != "0:$mode" ]] || return 0
   # Replace this directory entry only, even if the old file has hard links.
   tmp=$(mktemp "${path%/*}/.maa-ezgui.XXXXXXXX")
-  if ! install -o root -g root -m "$mode" -- "$path" "$tmp" || ! mv -Tf -- "$tmp" "$path"; then
+  if ! install -o root -g root -m "$mode" -- "$path" "$tmp" || ! install_ledger replace "$path" "$tmp"; then
     rm -f -- "$tmp"
     die "无法修正文件权限：$path"
   fi
@@ -186,6 +199,47 @@ if [[ -n $binary ]]; then
   fi
 fi
 
+install_ledger begin
+if ((prepare_binder)); then
+  if systemd-detect-virt --container --quiet || [[ -e /run/systemd/container || -e /.dockerenv ]]; then
+    die '容器内禁止配置 Binder'
+  fi
+  [[ -f $src/binder.py ]] || die '缺少 binder.py，请使用配套发布包。'
+  trusted /usr/local/lib
+  trusted /usr/local/lib/maa-ezgui
+  install -d -m 0755 /usr/local/lib/maa-ezgui
+  tracked_install 0644 "$src/binder.py" /usr/local/lib/maa-ezgui/binder.py
+  tracked_install 0644 /dev/stdin /etc/systemd/system/maa-ezgui-binder.service <<'UNIT'
+[Unit]
+Description=Prepare Android Binder devices for maa-EZGUI
+Before=maa-ezgui.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/maa-ezgui/binder.py
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now maa-ezgui-binder.service || die 'Binder 准备失败，请确认内核包含 binder_linux 和 binderfs。'
+fi
+if ((check_devices)); then
+  python3 -I -B - <<'CHECK'
+import os, stat
+try:
+    os.close(os.memfd_create("maa-check"))
+    for name in ("binder", "hwbinder", "vndbinder"):
+        path = "/dev/binderfs/" + name
+        if not os.path.exists(path):
+            path = "/dev/" + name
+        if not stat.S_ISCHR(os.lstat(path).st_mode):
+            raise SystemExit(f"不是 Binder 字符设备：{path}")
+        os.close(os.open(path, os.O_RDWR | os.O_NOFOLLOW))
+except (OSError, AttributeError) as exc:
+    raise SystemExit(f"无法使用 memfd 或 Binder：{exc}。请检查内核、设备映射和 cgroup 权限。")
+CHECK
+fi
+
 normalize_managed "$root/helpers/docker" 755
 normalize_managed "$root/helpers/panel-update" 755
 normalize_managed /etc/sudoers.d/maa-ezgui 440
@@ -201,29 +255,39 @@ install -d -o maa-ezgui -g maa-ezgui -m 0750 /var/lib/maa-ezgui
 install -d -o root -g maa-ezgui -m 0750 /etc/maa-ezgui
 install -d -o root -g root -m 0755 "$compose" "$compose/data"
 for file in docker-compose.yml Dockerfile.ws-scrcpy .env.example; do
-  if [[ ! -e $compose/$file ]]; then install -o root -g root -m 0644 "$src/$file" "$compose/$file"; fi
+  if [[ ! -e $compose/$file ]]; then tracked_install 0644 "$src/$file" "$compose/$file"; fi
 done
-if [[ ! -e $compose/.env ]]; then install -o root -g root -m 0644 "$src/.env.example" "$compose/.env"; fi
+if [[ ! -e $compose/.env ]]; then tracked_install 0644 "$src/.env.example" "$compose/.env"; fi
 # Only adapt the reference file, under the installation lock and after trusted-path checks.
 stack_file=$compose/docker-compose.yml
 settings=$compose/.env
 if cmp -s -- "$src/docker-compose.yml" "$stack_file"; then
-  if [[ ! -d /dev/dri ]]; then
-    echo '未检测到 /dev/dri，参考栈自动使用软件渲染。'
-    sed -i -E '/^[[:space:]]*(export[[:space:]]+)?REDROID_GPU_MODE[[:space:]]*=/d' "$settings"
-    printf '\nREDROID_GPU_MODE=guest\n' >> "$settings"
-    sed -i '\|^      - /dev/dri:/dev/dri$|d' "$stack_file"
-  fi
-  if [[ $(uname -m) == aarch64 ]]; then
-    echo 'ARM64 实验支持：为参考栈选择原生 Redroid 13，移除 x86 ABI 覆盖。'
-    sed -i 's|^REDROID_IMAGE=erstt/redroid:13.0.0_ndk_ChromeOS$|REDROID_IMAGE=redroid/redroid:13.0.0-latest|' "$settings"
-    sed -i '/^      - ro\.product\.cpu\.abilist/d' "$stack_file"
-  fi
-  for node in binder hwbinder vndbinder; do
-    if [[ ! -c /dev/binderfs/$node && -c /dev/$node ]]; then
-      sed -i "s|/dev/binderfs/$node:|/dev/$node:|" "$stack_file"
+  # Adapt copies so even an interrupted sed never leaves an unrecorded target.
+  (
+    stage=$(mktemp -d "$compose/.maa-ezgui.XXXXXXXX")
+    trap 'rm -f -- "$stage/docker-compose.yml" "$stage/.env"; rmdir -- "$stage"' EXIT
+    cp -p -- "$stack_file" "$settings" "$stage/"
+    stack_file=$stage/docker-compose.yml
+    settings=$stage/.env
+    if [[ ! -d /dev/dri ]]; then
+      echo '未检测到 /dev/dri，参考栈自动使用软件渲染。'
+      sed -i -E '/^[[:space:]]*(export[[:space:]]+)?REDROID_GPU_MODE[[:space:]]*=/d' "$settings"
+      printf '\nREDROID_GPU_MODE=guest\n' >> "$settings"
+      sed -i '\|^      - /dev/dri:/dev/dri$|d' "$stack_file"
     fi
-  done
+    if [[ $(uname -m) == aarch64 ]]; then
+      echo 'ARM64 实验支持：为参考栈选择原生 Redroid 13，移除 x86 ABI 覆盖。'
+      sed -i 's|^REDROID_IMAGE=erstt/redroid:13.0.0_ndk_ChromeOS$|REDROID_IMAGE=redroid/redroid:13.0.0-latest|' "$settings"
+      sed -i '/^      - ro\.product\.cpu\.abilist/d' "$stack_file"
+    fi
+    for node in binder hwbinder vndbinder; do
+      if [[ ! -c /dev/binderfs/$node && -c /dev/$node ]]; then
+        sed -i "s|/dev/binderfs/$node:|/dev/$node:|" "$stack_file"
+      fi
+    done
+    install_ledger replace "$compose/docker-compose.yml" "$stack_file"
+    install_ledger replace "$compose/.env" "$settings"
+  )
 else
   echo '保留现有自定义 Compose 和环境设置。无 GPU 时请确认 guest 模式和 DRI 挂载，ARM64 请核对镜像和 ABI。'
 fi
@@ -265,10 +329,10 @@ if [[ ! -e /etc/maa-ezgui/environment ]]; then
 # MAA_EZGUI_APK_CERT_SHA256=
 ENV
 fi
-install -o root -g root -m 0755 "$src/maa-ezgui-docker-helper.sh" "$root/helpers/docker"
-install -o root -g root -m 0755 "$src/maa-ezgui-panel-update-helper.sh" "$root/helpers/panel-update"
-install -o root -g root -m 0440 "$src/sudoers.d-maa-ezgui" /etc/sudoers.d/maa-ezgui
-for unit in "${units[@]}"; do install -o root -g root -m 0644 "$src/$unit" "/etc/systemd/system/$unit"; done
+tracked_install 0755 "$src/maa-ezgui-docker-helper.sh" "$root/helpers/docker"
+tracked_install 0755 "$src/maa-ezgui-panel-update-helper.sh" "$root/helpers/panel-update"
+tracked_install 0440 "$src/sudoers.d-maa-ezgui" /etc/sudoers.d/maa-ezgui
+for unit in "${units[@]}"; do tracked_install 0644 "$src/$unit" "/etc/systemd/system/$unit"; done
 systemctl daemon-reload
 if ((build)) && ! local_docker image inspect maa-ezgui-ws-scrcpy:1.19-ws8 >/dev/null 2>&1; then
   # The Dockerfile needs no local files. Keep Android data and .env out of the build context.
@@ -284,7 +348,7 @@ if [[ -n $binary ]]; then
     trap - EXIT
   fi
   ln -sfnT "releases/$version" "$root/current.new"
-  mv -Tf "$root/current.new" "$root/current"
+  install_ledger replace "$root/current" "$root/current.new"
 fi
 if [[ ! -x $root/current/maa-ezgui ]]; then
   echo 'Files staged. Re-run with --binary to enable the panel.'
@@ -303,7 +367,7 @@ link_dir=$(mktemp -d /usr/local/bin/.maa-ezgui.XXXXXXXX)
 trap 'rm -f -- "$link_dir/cli"; rmdir -- "$link_dir"' EXIT
 ln -s "$root/current/maa-ezgui" "$link_dir/cli"
 chown -h root:root "$link_dir/cli"
-mv -Tf -- "$link_dir/cli" "$cli"
+install_ledger replace "$cli" "$link_dir/cli"
 rmdir -- "$link_dir"
 trap - EXIT
 systemctl enable --now maa-ezgui.service

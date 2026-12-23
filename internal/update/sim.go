@@ -67,11 +67,16 @@ type simVerifier struct{}
 
 func (simVerifier) Verify(ctx context.Context, path string) (APKInfo, error) {
 	var info APKInfo
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return info, err
 	}
-	return info, json.Unmarshal(b, &info)
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(b) > 4096 {
+		return info, fmt.Errorf("无效的模拟 APK")
+	}
+	return info, json.Unmarshal(bytes.TrimPrefix(b, []byte("PK\x03\x04")), &info)
 }
 
 type simInstaller struct{ st *store.Store }

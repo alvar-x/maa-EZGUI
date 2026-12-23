@@ -2,6 +2,7 @@ package update
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -322,11 +323,18 @@ func TestBilibiliDiscoveryAndInstall(t *testing.T) {
 	digest := fmt.Sprintf("%x", md5.Sum(payload))
 	const apkPath = "/games/mrfz_2.8.01_24_20261124_111602_79cf6.apk"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "maa-EZGUI/0.1.3" {
+			t.Errorf("unexpected APK User-Agent %q", r.UserAgent())
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		switch r.URL.RequestURI() {
 		case "/game/detail/gameinfo?game_base_id=101772":
 			fmt.Fprintf(w, `{"code":0,"data":{"title":"明日方舟","android_pkg_name":%q,"android_pkg_ver":220,"android_download_link":%q,"android_pkg_size":%d,"android_sign":%q}}`,
 				PackageName, "http://"+r.Host+apkPath, len(payload), strings.ToUpper(digest))
 		case apkPath:
+			http.Redirect(w, r, "/cdn/game.apk", http.StatusFound)
+		case "/cdn/game.apk":
 			w.Write(payload)
 		default:
 			t.Errorf("unexpected request: %s", r.URL)
@@ -339,7 +347,7 @@ func TestBilibiliDiscoveryAndInstall(t *testing.T) {
 	if err := m.Store.SetSetting(ctx, "panel.settings", `{"updateProxyUrl":"http://127.0.0.1:1"}`); err != nil {
 		t.Fatal(err)
 	}
-	m.Source = OfficialSource{Store: m.Store, testOrigin: server.URL}
+	m.Source = OfficialSource{PanelVersion: "v0.1.3", Store: m.Store, testOrigin: server.URL}
 	if err := m.Check(ctx, "apk"); err != nil {
 		t.Fatal(err)
 	}
@@ -1073,6 +1081,29 @@ func TestOfficialAPKSignaturePolicy(t *testing.T) {
 	if _, err = official.Verify(t.Context(), path); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("local upload without pin works offline via native verification", func(t *testing.T) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _, _ := fixture(t)
+		m.Coordinator = &testSlot{busy: true}
+		m.Verifier = official
+		m.Source = OfficialSource{testOrigin: "http://127.0.0.1:1"}
+		upload := func(data []byte) error {
+			return m.UploadAPK(t.Context(), "game.apk", int64(len(data)), bytes.NewReader(data))
+		}
+		if err := upload(data); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("expected offline verified file to reach update lease, got %v", err)
+		}
+		m.Verifier = androidVerifier(HTTPSource{}, "")
+		if err := upload(data); err == nil || !strings.Contains(err.Error(), "MAA_EZGUI_APK_CERT_SHA256") {
+			t.Fatal(err)
+		}
+		if files, err := os.ReadDir(filepath.Join(m.DataDir, "apk-staging")); err != nil || len(files) != 0 {
+			t.Fatal(files, err)
+		}
+	})
 	for _, v := range []AndroidVerifier{
 		androidVerifier(OfficialSource{HTTPSource: HTTPSource{APKURL: "https://example.org"}}, ""),
 		androidVerifier(OfficialSource{}, ":"),
@@ -1132,5 +1163,142 @@ func TestAPKFirstInstallRequiresManualApply(t *testing.T) {
 	}
 	if n, _, err := m.Installer.Installed(ctx); err != nil || n != 2 {
 		t.Fatal(n, err)
+	}
+}
+
+type apkTestSource struct {
+	*SimUpdateSource
+	discoverErr, openErr error
+	opens                int
+	useMD5               bool
+}
+
+func (s *apkTestSource) Discover(ctx context.Context, kind string) (Manifest, error) {
+	if s.discoverErr != nil {
+		return Manifest{}, s.discoverErr
+	}
+	v, err := s.SimUpdateSource.Discover(ctx, kind)
+	v.URL += "?token=private"
+	if s.useMD5 {
+		v.SHA256 = ""
+		v.MD5 = fmt.Sprintf("%x", md5.Sum(s.payload(kind)))
+	}
+	return v, err
+}
+func (s *apkTestSource) Open(ctx context.Context, kind string, v Manifest) (io.ReadCloser, error) {
+	s.opens++
+	if s.openErr != nil {
+		return nil, s.openErr
+	}
+	return s.SimUpdateSource.Open(ctx, kind, v)
+}
+
+func TestAPKErrorStageAndURLRedaction(t *testing.T) {
+	for _, stage := range []string{"清单查询", "APK 文件下载"} {
+		t.Run(stage, func(t *testing.T) {
+			m, src, _ := fixture(t)
+			s := &apkTestSource{SimUpdateSource: src}
+			m.Source = s
+			if stage == "清单查询" {
+				s.discoverErr = &url.Error{Op: "Get", URL: "https://example.org/manifest?token=private", Err: io.ErrUnexpectedEOF}
+			} else {
+				s.openErr = errors.New("failed https://example.org/file.apk?token=private")
+			}
+			err := m.Apply(t.Context(), "apk", true)
+			if err == nil || !strings.Contains(err.Error(), stage) || strings.Contains(err.Error(), "private") {
+				t.Fatal(err)
+			}
+			snap, err := m.Status(t.Context())
+			raw, _ := json.Marshal(snap)
+			if err != nil || strings.Contains(string(raw), "private") || !strings.Contains(snap.APK.LastError, stage) {
+				t.Fatal(snap.APK, err)
+			}
+		})
+	}
+}
+
+type countingVerifier struct {
+	APKVerifier
+	calls  int
+	reject bool
+}
+
+func (v *countingVerifier) Verify(ctx context.Context, path string) (APKInfo, error) {
+	v.calls++
+	if v.reject {
+		return APKInfo{}, errors.New("APK 验签失败")
+	}
+	return v.APKVerifier.Verify(ctx, path)
+}
+
+func TestVerifiedAPKCacheAfterBootFailure(t *testing.T) {
+	for _, scenario := range []string{"retry", "md5", "corrupt", "truncated", "expired", "newer", "rejected"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			m, src, now := fixture(t)
+			source := &apkTestSource{SimUpdateSource: src, useMD5: scenario == "md5"}
+			verifier := &countingVerifier{APKVerifier: m.Verifier}
+			m.Source, m.Verifier = source, verifier
+			code := 129
+			m.Device = device.NewSimAdapter(device.SimConfig{BootExitCode: &code})
+			if err := m.Apply(ctx, "apk", true); !errors.Is(err, domain.ErrBootExited) {
+				t.Fatal(err)
+			}
+			if err := m.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			files, err := os.ReadDir(m.apkCacheDir())
+			if err != nil || len(files) != 1 || !strings.HasSuffix(files[0].Name(), ".apk") || verifier.calls != 1 || source.opens != 1 {
+				t.Fatal(files, err, verifier.calls, source.opens)
+			}
+			path := filepath.Join(m.apkCacheDir(), files[0].Name())
+			wantOpens := 1
+			switch scenario {
+			case "corrupt", "truncated":
+				data := src.payload("apk")
+				if scenario == "truncated" {
+					data = data[:5]
+				} else {
+					data[0] ^= 1
+				}
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				*now = now.Add(time.Minute)
+				wantOpens++
+			case "expired", "newer":
+				if scenario == "expired" {
+					*now = now.Add(24 * time.Hour)
+					if err := m.Reconcile(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					src.VersionCode = 3
+					*now = now.Add(time.Minute)
+					if err := m.Check(ctx, "apk"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("obsolete cache retained: %v", err)
+				}
+				wantOpens++
+			case "rejected":
+				verifier.reject = true
+			}
+			m.Device = device.NewSimAdapter(device.SimConfig{})
+			err = m.Apply(ctx, "apk", true)
+			if scenario == "rejected" {
+				if err == nil || !strings.Contains(err.Error(), "验签失败") {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			files, err = os.ReadDir(m.apkCacheDir())
+			if err != nil || len(files) != 0 || source.opens != wantOpens || verifier.calls != 2 {
+				t.Fatalf("files=%v err=%v downloads=%d verifications=%d", files, err, source.opens, verifier.calls)
+			}
+		})
 	}
 }

@@ -67,16 +67,12 @@ jobs:
           pnpm --dir web install --frozen-lockfile
           make web
       - name: Package Linux releases
-        run: |
-          make release-bundle ARCH=amd64
-          make release-bundle ARCH=arm64
-          cd dist/release
-          sha256sum maa-ezgui-linux-{amd64,arm64}.tar.gz bootstrap.sh pve-setup.sh binder.py > SHA256SUMS
+        run: make release-archive
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
-          prerelease: ${{ startsWith(env.VERSION, 'v0.0.0-manual.') }}
+          prerelease: ${{ startsWith(env.VERSION, 'v0.0.0-manual.') || contains(env.VERSION, '-') }}
           generate_release_notes: true
           body: Linux amd64 is the supported baseline. Linux arm64 is experimental.
           fail_on_unmatched_files: true
@@ -84,6 +80,8 @@ jobs:
             dist/release/maa-ezgui-linux-amd64.tar.gz
             dist/release/maa-ezgui-linux-arm64.tar.gz
             dist/release/bootstrap.sh
+            dist/release/bootstrap-rollback.sh
             dist/release/pve-setup.sh
+            dist/release/pve-rollback.sh
             dist/release/binder.py
             dist/release/SHA256SUMS

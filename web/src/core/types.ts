@@ -492,6 +492,11 @@ export interface MAAUpdateTrackState {
   progress?: UpdateTransferProgress | null
 }
 
+export interface APKUploadProgress {
+  loaded: number
+  total: number
+}
+
 export interface APKUpdateTrackState {
   kind: 'apk'
   autoUpdate: boolean
