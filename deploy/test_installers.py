@@ -1,4 +1,5 @@
 """Offline checks. Never invoke pct, systemctl, apt or a real mount."""
+import fcntl
 import importlib.util
 import json
 import os
@@ -42,8 +43,8 @@ class InstallerTests(unittest.TestCase):
         stub = """
 set -eu
 umask 077
-id=221 hostname=maa-test volume=template cores=4 memory=6144 storage=local-lvm disk=40 bridge=vmbr0
-pct() { [[ $4 == --hostname && $5 == maa-test ]]; umask; mkdir ct; }
+id=221 token=created hostname=maa-test volume=template cores=4 memory=6144 storage=local-lvm disk=40 bridge=vmbr0
+pct() { [[ $4 == --hostname && $5 == maa-test && $6 == --unprivileged && $7 == 0 ]]; umask; mkdir ct; }
 """
         with tempfile.TemporaryDirectory() as folder:
             masks = subprocess.check_output(["bash", "-c", stub + create + "umask"],
@@ -53,7 +54,11 @@ pct() { [[ $4 == --hostname && $5 == maa-test ]]; umask; mkdir ct; }
 
     def test_plans(self):
         for args, expected in [
-            ([], "非特权"),
+            ([], "Debian 12 特权 CT"),
+            (["--create"], "共享内核风险"),
+            (["--create"], "强隔离请用独立 VM 运行 bootstrap.sh"),
+            (["--create"], "lxc.cap.drop 与 AppArmor"),
+            (["--ctid", "221"], "保留原特权类型"),
             (["--ctid", "221"], "已停止"),
             (["--create", "--ctid", "221", "--gpu", "renderD128"], "renderD128"),
             (["--rollback", "--ctid", "221"], "撤销"),
@@ -206,6 +211,45 @@ dpkg-query() { return 1; }
                 env={"candidate": candidate}, text=True)
             self.assertEqual(result.splitlines()[-1], expected)
 
+    def test_separate_optional_packages(self):
+        source = (HERE / "bootstrap.sh").read_text()
+        block = source[source.index("if ((!apt)); then"):source.index("# Never unpack")]
+        stub = """
+set -euo pipefail
+required=(curl sudo)
+optional=(aapt apksigner)
+dry=0 apt=1
+if [[ $which == only ]]; then required=(); fi
+if [[ $which == skip ]]; then apt=0; required=(); fi
+available() { [[ $which != unavailable ]]; }
+approved() { [[ $which != decline ]]; }
+confirm() { :; }
+show() { :; }
+command() { return 1; }
+die() { echo "$*" >&2; exit 1; }
+apt-get() {
+  echo "$*"
+  case "$which:$*" in
+    index:update|only:update|required:*curl*|optional:*aapt*) return 1 ;;
+  esac
+}
+"""
+        for which in ("optional", "unavailable", "decline", "only", "skip", "required", "index"):
+            result = subprocess.run(["bash", "-c", stub + block], text=True,
+                                    env={"which": which}, capture_output=True)
+            self.assertEqual(result.returncode == 0, which not in ("required", "index"), result.stderr)
+            if which in ("required", "index"):
+                self.assertIn("失败", result.stderr)
+                self.assertNotIn("aapt", result.stdout)
+                continue
+            self.assertIn("APK 本地验签和更新", result.stderr)
+            self.assertIn("sudo apt-get install -y aapt apksigner", result.stderr)
+            calls = [line for line in result.stdout.splitlines() if line.startswith("install ")]
+            expected = [] if which in ("only", "skip") else ["install -y --no-remove curl sudo"]
+            if which == "optional":
+                expected.extend(["install -y --no-remove aapt", "install -y --no-remove apksigner"])
+            self.assertEqual(calls, expected)
+
     def test_compose_shadow_recovery(self):
         source = (HERE / "bootstrap.sh").read_text()
         block = source[source.index("compose_ready()"):source.index("  if ! systemctl is-active --quiet docker.service")]
@@ -262,6 +306,7 @@ set -eu
 die() { exit 1; }
 stat() { if [[ $2 == %u ]]; then echo "$owner"; else command stat "$@"; fi; }
 install() { shift 4; command install "$@"; }
+install_ledger() { mv -Tf -- "$3" "$2"; }
 """ + block + 'normalize_managed ./helper 755'
         with tempfile.TemporaryDirectory() as tmp:
             helper = Path(tmp) / "helper"
@@ -364,6 +409,7 @@ root=$PWD
 die() { echo "$1" >&2; exit 1; }
 stat() { if [[ $2 == %u ]]; then echo 0; else command stat "$@"; fi; }
 chown() { [[ $1 == -h && $2 == root:root ]]; }
+install_ledger() { mv -Tf -- "$3" "$2"; }
 systemctl() { :; }
 curl() { echo "$@" >&2; echo 200; }
 """ + trusted + check + address.replace("/etc/maa-ezgui/environment", "./environment") + finish.replace("/usr/local/bin", "./bin")
@@ -490,6 +536,335 @@ sub PVE::LXC::Config::write_config {
             change(dict(edited, features="changed"), "undo", fail=True)
             change(dict(edited, rootfs="replacement"), "undo", fail=True)
             self.assertEqual(change(edited, "undo"), base)
+
+
+class LedgerTests(unittest.TestCase):
+    """Use the shipped recorder and rollback reader, remapping only host boundaries."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = base = Path(tmp.name)
+        self.root = base / "opt/maa-ezgui"
+        self.state = self.root / "install-state"
+        self.helper = self.root / "helpers/docker"
+        self.cli = base / "usr/local/bin/maa-ezgui"
+        self.unit = base / "etc/systemd/system/maa-ezgui.service"
+        self.stack = base / "srv/stacks/redroid"
+        self.log = base / "calls"
+        for path in (self.helper, self.cli, self.unit, self.stack / "data/game",
+                     base / "var/lib/maa-ezgui/panel.db", base / "etc/maa-ezgui/environment"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("before")
+            path.chmod(0o640)
+        for folder in base.rglob("*"):
+            if folder.is_dir():
+                folder.chmod(0o755)
+        (self.root / "deploy.lock").touch(mode=0o600)
+        systemctl = base / "systemctl"
+        systemctl.write_text('#!/bin/bash\necho "$*" >> calls\n[[ $* != is-* ]]\n')
+        systemctl.chmod(0o755)
+        script = (HERE / "bootstrap-rollback.sh").read_text()
+        script = re.sub(r'(?<=Path\(")/', str(base) + "/", script)
+        script = script.replace("! -d /opt/", f"! -d {base}/opt/")
+        script = script.replace("EUID == 0", "1").replace("info.st_uid or", "info.st_uid != os.getuid() or")
+        script = script.replace("st_uid == 0", "st_uid == os.getuid()")
+        script = script.replace("if os.path.lexists(folder):",
+                                "if Path.cwd() in folder.parents and os.path.lexists(folder):")
+        script = script.replace("export PATH=/usr", f"export PATH={base}:/usr")
+        (base / "rollback.sh").write_text(script)
+
+    def invoke(self, *args, fail=False):
+        result = subprocess.run(["bash", "rollback.sh", *args], cwd=self.base, capture_output=True, text=True,
+                                env={"PATH": f"{self.base}:/usr/bin:/bin"})
+        self.assertEqual(result.returncode != 0, fail, result.stderr)
+        return result.stdout + result.stderr
+
+    def ledger(self, *args):
+        subprocess.run(["bash", "-eu", "-c", 'source ./rollback.sh; install_ledger "$@"', "test", *args],
+                       cwd=self.base, check=True, env={"PATH": f"{self.base}:/usr/bin:/bin"})
+
+    def replace(self, path, symlink=False):
+        staged = self.base / "staged"
+        if symlink:
+            staged.symlink_to("current/maa-ezgui")
+        else:
+            staged.write_text("installed")
+            staged.chmod(0o644)
+        self.ledger("replace", path, staged)
+
+    def test_install_restore_and_reinstall(self):
+        self.assertIn("没有安装记录", self.invoke("--yes"))
+        self.assertFalse(self.log.exists())
+        for _ in range(2):
+            self.ledger("begin")
+            self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+            self.replace(self.helper)
+            self.replace(self.unit)
+            self.replace(self.cli, symlink=True)
+            self.replace(self.stack / ".env")
+            self.replace(self.stack / "docker-compose.yml")
+            self.ledger("begin")  # Installer retries must keep the first baseline.
+            self.log.write_text("")
+            self.assertIn("停止", self.invoke("--dry-run"))
+            self.assertTrue(self.cli.is_symlink())
+            self.assertEqual(self.log.read_text(), "")
+            self.invoke("--yes")
+            self.assertIn("disable --now maa-ezgui.service", self.log.read_text())
+            self.assertNotIn("binder", self.log.read_text())
+            self.assertFalse(self.state.exists())
+            self.assertFalse((self.stack / ".env").exists())
+            self.assertFalse((self.stack / "docker-compose.yml").exists())
+            for path in (self.helper, self.cli, self.unit, self.stack / "data/game",
+                         self.base / "var/lib/maa-ezgui/panel.db", self.base / "etc/maa-ezgui/environment"):
+                self.assertEqual(path.read_text(), "before")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+            self.assertIn("没有安装记录", self.invoke("--yes"))
+
+    def test_restore_preexisting_service_and_remove_new_binder(self):
+        (self.base / "systemctl").write_text(
+            '#!/bin/bash\necho "$*" >> calls\n[[ $* != is-* || $* == *" maa-ezgui.service" ]]\n')
+        binder_unit = self.unit.with_name("maa-ezgui-binder.service")
+        sudoers = self.base / "etc/sudoers.d/maa-ezgui"
+        sudoers.parent.mkdir(mode=0o755)
+        sudoers.write_text("prior rule")
+        sudoers.chmod(0o440)
+        self.ledger("begin")
+        for path in (self.unit, binder_unit, sudoers):
+            self.replace(path)
+        self.log.write_text("")
+        self.invoke("--yes")
+        self.assertEqual(self.unit.read_text(), "before")
+        self.assertFalse(binder_unit.exists())
+        self.assertEqual(sudoers.read_text(), "prior rule")
+        self.assertEqual(sudoers.stat().st_mode & 0o777, 0o440)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            "disable --now maa-ezgui.service", "disable --now maa-ezgui-binder.service",
+            "daemon-reload", "enable maa-ezgui.service", "start maa-ezgui.service",
+        ])
+
+    def test_modified_files_and_ledger_fail_closed(self):
+        self.ledger("begin")
+        self.replace(self.unit)
+        self.replace(self.helper)
+        self.log.write_text("")
+        self.helper.write_text("my changes")
+        self.assertIn(str(self.helper), self.invoke("--yes", fail=True))
+        self.assertEqual(self.helper.read_text(), "my changes")
+        self.assertEqual(self.unit.read_text(), "installed")
+        self.helper.write_text("installed")
+        self.helper.chmod(0o666)
+        self.assertIn("冲突", self.invoke("--yes", fail=True))
+        self.helper.chmod(0o644)
+        with (self.root / "deploy.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("正在运行", self.invoke("--yes", fail=True))
+        next(self.state.glob("*.orig")).write_text("corrupt")
+        self.assertIn("备份不匹配", self.invoke("--yes", fail=True))
+        (self.state / "ledger.json").write_text("corrupt")
+        self.assertIn("校验失败", self.invoke("--yes", fail=True))
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_interrupted_install_before_and_after_rename(self):
+        script = self.base / "rollback.sh"
+        original = script.read_text()
+        for point in ("os.replace(staged, path)", 'record["after"] = record.pop("pending")'):
+            self.ledger("begin")
+            script.write_text(original.replace("    " + point, "    sys.exit(0)\n    " + point, 1))
+            self.replace(self.helper)
+            script.write_text(original)
+            (self.base / "staged").unlink(missing_ok=True)
+            self.invoke("--yes")
+            self.assertEqual(self.helper.read_text(), "before")
+            self.assertFalse(self.state.exists())
+
+
+class PVERollbackTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = base = Path(tmp.name)
+        self.conf = base / "etc/pve/lxc/221.conf"
+        self.state = base / "var/lib/maa-ezgui-pve/221"
+        self.ct = base / "var/lib/lxc/221"
+        self.lock = base / "run/maa-ezgui-setup-221.lock"
+        self.service = base / "etc/systemd/system/maa-ezgui-binder-221.service"
+        self.drop = self.service.parent / "pve-container@221.service.d/50-maa-ezgui.conf"
+        for folder in (self.conf.parent, self.ct, self.lock.parent, self.drop.parent, base / "dev"):
+            folder.mkdir(parents=True, exist_ok=True)
+            folder.chmod(0o755)
+        self.token = "maa-ezgui-01234567-0123-4567-89ab-0123456789ab"
+        self.original = dict(ostype="debian", hostname="test", rootfs="store:disk",
+                             description=self.token, unprivileged=0)
+        self.conf.write_text(json.dumps(self.original))
+        (base / "pve-rollback.sh").write_text((HERE / "pve-rollback.sh").read_text())
+        # Stub all PVE and systemd entry points. Do not introduce test variables
+        # or overridable privileged paths in the shipped scripts.
+        source = PVE.read_text()
+        source = source[:source.index("((EUID == 0))")] + """
+pct() {
+  case $1 in
+    status) echo "status: ${STATUS:-stopped}" ;;
+    destroy) [[ $2 == 221 ]]; echo destroyed >> calls; rm "$conf" ;;
+    *) exit 1 ;;
+  esac
+}
+systemctl() { echo "$*" >> calls; }
+umount() { exit 1; }
+pvesh() { [[ ! -f $conf ]]; }
+stat() {
+  case $2 in
+    %u) echo 0 ;;
+    %u:%g:%a) echo 0:0:644 ;;
+    *) command stat "$@" ;;
+  esac
+}
+""" + source[source.index("if ((!dry)); then\n  exec 9>>"):]
+        source = source.replace("$EUID != 0", "0 != 0")
+        source = source.replace("-MPVE::LXC -MPVE::LXC::Config -MPVE::Cluster", "-I. -MFake")
+        source = source.replace("or info.st_uid or", "or info.st_uid != os.getuid() or")
+        source = source.replace('Path("/proc/self/mountinfo")', 'Path("mounts")')
+        source = re.sub(r"/(var/lib|etc/pve|etc/systemd|run/maa-ezgui|dev/maa-ezgui)", str(base) + r"/\1", source)
+        (base / "mounts").touch()
+        (base / "pve-setup.sh").write_text(source)
+        (base / "Fake.pm").write_text("""
+use JSON::PP;
+sub PVE::Cluster::cfs_update {}
+sub PVE::LXC::check_running { 0 }
+sub PVE::LXC::Config::check_lock {}
+sub PVE::LXC::Config::lock_config { $_[2]->() }
+sub PVE::LXC::Config::load_config {
+    open my $fh, '<', 'etc/pve/lxc/221.conf' or die $!;
+    return decode_json(do {local $/; <$fh>});
+}
+sub PVE::LXC::Config::write_config {
+    open my $fh, '>', 'etc/pve/lxc/221.conf' or die $!;
+    print $fh encode_json($_[2]);
+}
+1;
+""")
+        self.source = source
+
+    def adapt(self, created=True, partial=False):
+        self.state.mkdir(mode=0o700, parents=True)
+        self.state.parent.chmod(0o700)
+        (self.state / "original.conf").write_bytes(self.conf.read_bytes())
+        (self.state / "binder.py").write_text("test")
+        for path, key in ((self.service, "service"), (self.drop, "drop-in")):
+            path.write_text(key)
+            (self.state / key).write_text(key)
+        block = self.source[self.source.index("configure() {"):self.source.index("# Old transactions")]
+        action = "plan" if partial else "plan >/dev/null\nconfigure apply"
+        script = f'id=221 state={self.state} gpu="" purge=0 token={self.token if created else ""}\n'
+        script += block + f'configure {action} >/dev/null\nstate_digest >"$state/checksum"'
+        subprocess.run(["bash", "-eu", "-c", script], cwd=self.base, check=True)
+        record = json.loads((self.state / "change.json").read_text())
+        self.assertEqual(record["created_by"], "pve-setup" if created else "existing")
+        self.assertEqual(record["after"], "nesting=1,keyctl=1" if self.original["unprivileged"] else "nesting=1")
+
+    def rollback(self, *args, answer="", fail=False, status="stopped"):
+        result = subprocess.run(["bash", "pve-rollback.sh", "--ctid", "221", "--yes", *args],
+                                input=answer, cwd=self.base, text=True, capture_output=True, env={"STATUS": status})
+        self.assertEqual(result.returncode != 0, fail, result.stderr)
+        return result.stdout + result.stderr
+
+    def test_missing_record_stopped_lock_and_conflicts(self):
+        self.assertIn("冲突", self.rollback("--dry-run"))
+        self.assertFalse(self.lock.exists())
+        self.rollback("--purge-ct", answer="221\n", fail=True)
+        self.assertTrue(self.conf.exists())
+        self.adapt()
+        with self.lock.open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("正在配置", self.rollback(fail=True))
+            self.assertEqual(self.lock.stat().st_ino, os.fstat(lock.fileno()).st_ino)
+        self.rollback(status="running", fail=True)
+        self.service.write_text("edited")
+        self.assertIn("冲突", self.rollback(fail=True))
+        self.assertTrue(self.drop.exists())
+        self.assertEqual(self.service.read_text(), "edited")
+        self.service.write_text("service")
+        config = json.loads(self.conf.read_text())
+        self.conf.write_text(json.dumps(dict(config, hostname="replacement")))
+        self.rollback("--purge-ct", answer="221\n", fail=True)
+        self.conf.write_text(json.dumps(config))
+        (self.state / "original.conf").write_text("changed")
+        self.assertIn("冲突", self.rollback(fail=True))
+        self.assertTrue(self.service.exists())
+        self.assertFalse((self.base / "calls").exists())
+
+    def test_existing_cannot_purge_and_interruption(self):
+        self.adapt(created=False, partial=True)
+        self.rollback("--purge-ct", answer="221\n", fail=True)
+        self.assertTrue(self.service.exists())
+        self.rollback()
+        self.assertFalse(self.service.exists())
+        self.assertFalse(self.drop.exists())
+        self.assertEqual(json.loads(self.conf.read_text()), self.original)
+        self.rollback()
+        self.assertTrue(self.ct.exists())
+
+    def test_historical_unprivileged_record(self):
+        self.original["unprivileged"] = 1
+        self.conf.write_text(json.dumps(self.original))
+        self.adapt(created=False)
+        change = self.state / "change.json"
+        data = json.loads(change.read_text())
+        for field in ("created_by", "token", "ctid", "hostname", "fingerprint"):
+            del data[field]
+        change.write_text(json.dumps(data))
+        (self.state / "checksum").unlink()
+        self.rollback("--purge-ct", answer="221\n", fail=True)
+        subprocess.run(["bash", "pve-setup.sh", "--rollback", "--ctid", "221", "--yes"],
+                       cwd=self.base, capture_output=True, check=True)
+        restored = json.loads(self.conf.read_text())
+        self.assertEqual(restored["unprivileged"], 1)
+        self.assertNotIn("features", restored)
+        self.assertFalse(restored.get("lxc"))
+
+    def test_purge_confirmation_and_known_leftovers(self):
+        self.adapt()
+        other = self.ct.with_name("222")
+        other.mkdir()
+        for name in ("rules.seccomp", "unknown", ".pve-staged-mounts"):
+            (self.ct / name).write_text("keep")
+        (self.ct / "passthrough").mkdir()
+        self.assertIn("预演", self.rollback("--purge-ct", "--dry-run"))
+        self.rollback("--purge-ct", fail=True)
+        self.rollback("--purge-ct", answer="222\n", fail=True)
+        self.assertTrue(self.conf.exists())
+        self.assertTrue(self.service.exists())
+        report = self.rollback("--purge-ct", answer="221\n")
+        self.assertIn("unknown", report)
+        self.assertFalse(self.conf.exists())
+        self.assertEqual(sorted(p.name for p in self.ct.iterdir()), [".pve-staged-mounts", "unknown"])
+        self.assertTrue(other.exists())
+        self.assertEqual((self.base / "calls").read_text().splitlines(), ["daemon-reload", "destroyed"])
+        self.rollback()
+
+    def test_active_mount_preserves_directory(self):
+        self.adapt()
+        rules = self.ct / "rules.seccomp"
+        rules.touch()
+        (self.base / "mounts").write_text(f"1 2 0:1 / {self.ct}/nested rw - tmpfs tmpfs rw\n")
+        self.assertIn("活动挂载", self.rollback("--purge-ct", answer="221\n", fail=True))
+        self.assertTrue(rules.exists())
+        (self.base / "mounts").write_text("")
+        self.rollback("--purge-ct")
+        self.assertFalse(self.ct.exists())
+        self.assertEqual((self.base / "calls").read_text().count("destroyed"), 1)
+
+    def test_clean_purge_reuse_id(self):
+        self.adapt()
+        self.rollback("--purge-ct", answer="221\n")
+        self.assertFalse(self.ct.exists())
+        self.assertFalse(self.state.exists())
+        self.ct.mkdir(mode=0o755)
+        self.conf.write_text(json.dumps(self.original))
+        self.adapt(created=False)
+        self.rollback("--purge-ct", answer="221\n", fail=True)
+        self.rollback()
+        self.assertTrue(self.ct.exists())
 
 
 if __name__ == "__main__":

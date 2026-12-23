@@ -51,7 +51,7 @@ adb -s 127.0.0.1:5555 shell getprop sys.boot_completed
 adb -s 127.0.0.1:5555 shell pm path android
 ```
 
-**处理**　已开机但未连接时执行 `adb connect 127.0.0.1:5555` 后重查。冷启动允许约 120 秒。容器退出时本地查看 `sudo docker logs --tail 80 redroid`，按第 1 节和环境表检查 Binder、GPU 和架构。
+**处理**　已开机但未连接时执行 `adb connect 127.0.0.1:5555` 后重查。冷启动允许约 120 秒。容器退出时先查退出码与日志：`sudo docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' redroid` 及 `sudo docker logs --tail 80 redroid`，按第 1 节和环境表检查 Binder、GPU 和架构。若在 PVE 非特权 LXC 中出现启动数十毫秒即退出（例如退出码 `129` 且日志为空、非 OOM），请不要仅凭退出码定因，参阅[兼容性记录 2.8 节](COMPATIBILITY.md#28-pve-非特权-lxc-内-redroid-13-启动约-23ms-退出退出码-129待特权-lxc-受控验收)核对 LXC 类型与 `/init` 启动条件（强隔离场景建议使用独立 VM）。
 
 ## 3. Android 已启动，面板仍报 DNS 超时
 

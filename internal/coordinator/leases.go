@@ -35,6 +35,13 @@ func (coord *Coordinator) OpenScreen(ctx context.Context, clientID string) (doma
 	return coord.open(ctx, clientID, false)
 }
 
+func failedBootState(err error) domain.DevicePowerState {
+	if errors.Is(err, domain.ErrBootExited) {
+		return domain.DeviceOff
+	}
+	return domain.DeviceFault
+}
+
 func (state *actor) markBooting() error {
 	state.screen = false
 	state.state.DeviceState = domain.DeviceBooting
@@ -87,7 +94,7 @@ func (coord *Coordinator) OpenVM(ctx context.Context) error {
 					bootErr = ctx.Err()
 				}
 				if bootErr != nil {
-					current.state.DeviceState = domain.DeviceFault
+					current.state.DeviceState = failedBootState(bootErr)
 					current.state.GraceUntil = nil
 					current.recordDeviceIncident("device_boot", fmt.Sprintf("虚拟机启动失败: %v", bootErr), bootErr)
 				} else {
@@ -371,7 +378,7 @@ func (state *actor) openNext() {
 				if booted {
 					current.state.DeviceState = domain.DeviceReady
 				} else {
-					current.state.DeviceState = domain.DeviceFault
+					current.state.DeviceState = failedBootState(err)
 				}
 				if err != nil {
 					if !booted {
@@ -379,7 +386,6 @@ func (state *actor) openNext() {
 					} else {
 						current.recordDeviceIncident("device_screen", fmt.Sprintf("投屏或游戏启动失败: %v", err), err)
 					}
-					item.ready <- openResult{err: err}
 					delete(current.leases, item.info.LeaseID)
 					current.beginGrace()
 				} else {
@@ -389,7 +395,9 @@ func (state *actor) openNext() {
 				}
 				saveErr := current.changed()
 				current.leaseChanged()
-				if err == nil {
+				if err != nil {
+					item.ready <- openResult{err: err}
+				} else {
 					item.ready <- openResult{info: item.info, err: saveErr}
 					item.ready = nil
 				}

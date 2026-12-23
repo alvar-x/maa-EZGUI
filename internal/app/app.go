@@ -172,8 +172,9 @@ func Serve(ctx context.Context, cfg Config) error {
 		coord.SetPanelActive(count > 0)
 	})
 	var source update.Source = update.OfficialSource{
-		HTTPSource: update.HTTPSource{MAAURL: os.Getenv("MAA_EZGUI_MAA_MANIFEST"), APKURL: os.Getenv("MAA_EZGUI_APK_MANIFEST")},
-		Store:      st,
+		PanelVersion: cfg.Version,
+		HTTPSource:   update.HTTPSource{MAAURL: os.Getenv("MAA_EZGUI_MAA_MANIFEST"), APKURL: os.Getenv("MAA_EZGUI_APK_MANIFEST")},
+		Store:        st,
 	}
 	if cfg.SimMode {
 		source = &update.SimUpdateSource{}

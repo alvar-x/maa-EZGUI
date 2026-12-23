@@ -38,6 +38,7 @@ const (
 // OfficialSource uses the upstream API only for tracks without a custom
 // manifest. HTTPSource itself remains opt-in and never guesses an endpoint.
 type OfficialSource struct {
+	PanelVersion string
 	HTTPSource
 	Store         *store.Store
 	testOrigin    string // package-local httptest origin (APK & GitHub fallback), never read from settings
@@ -62,7 +63,7 @@ func (s OfficialSource) Discover(ctx context.Context, kind string) (Manifest, er
 
 func (s OfficialSource) Open(ctx context.Context, kind string, v Manifest) (io.ReadCloser, error) {
 	if kind == "apk" && s.APKURL == "" {
-		return openAPK(ctx, v.URL, s.testOrigin)
+		return fetchAPK(ctx, v.URL, s.testOrigin, s.PanelVersion, allowedAPK)
 	}
 	return s.HTTPSource.Open(ctx, kind, v)
 }
