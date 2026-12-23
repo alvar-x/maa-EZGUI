@@ -8,33 +8,31 @@
 
 ---
 
-## 快速安装
+## 快速安装与卸载
 
-> **内核兼容性**　新装系统建议优先选用 Linux 6.1 或更新的长期支持内核。项目不设最低内核版本。BinderFS 从 Linux 5.0 起进入主线，部分精简内核即使版本较新也可能未启用 Binder。
+> **内核兼容性**　新装系统建议优先选用 Linux 6.1 或更新的长期支持内核。Redroid 需要可用的 `binder`、`hwbinder`、`vndbinder` 三个设备和 `memfd`。PVE 自动安装脚本需要**宿主机**支持 BinderFS；遇到设备缺失或权限错误请看 [Binder 排障说明](docs/TROUBLESHOOTING.md#1-开机失败缺少-binder)。
 >
-> Redroid 需要可用的 `binder`、`hwbinder`、`vndbinder` 三个设备和 `memfd`。裸机或虚拟机已有传统 Binder 设备时也可使用。PVE 的自动透传脚本需要**宿主机**支持 BinderFS，换 LXC 内的系统无法补齐宿主机缺少的驱动。遇到设备缺失或权限错误，请看 [Binder 排障说明](docs/TROUBLESHOOTING.md#1-开机失败缺少-binder)。
+> **网络说明**　若主机无法直连 GitHub，可在当前终端先执行 `export https_proxy=http://<代理IP>:<端口> http_proxy=http://<代理IP>:<端口>` 再运行下方命令。
 
 ### 方案一：PVE 宿主机新建 LXC（推荐 HomeLab）
 
-**第 1 步 · 在 PVE 宿主机（root）准备独立 LXC 与 BinderFS**
+**第 1 步 · 在 PVE 宿主机（root）创建独立 LXC 并配置 BinderFS**
+
+默认新建 **Debian 12 特权 CT**（4 核 / 6 GiB / 40 GiB / `vmbr0`，自动配置独立 BinderFS、放开容器能力与 AppArmor 以运行 Redroid，写入前会弹出确认）。特权 LXC 与宿主机共享内核，若需要强隔离请改用独立 VM 并按下方「方案二」安装。
 
 ```bash
 curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/pve-setup.sh
-# 1) 先只读演练，查看默认配置（4 核 / 6 GiB / 40 GiB / vmbr0 / Debian 12 非特权 CT）
-bash pve-setup.sh --create --dry-run
-# 2) 确认无误后执行（写入前仍会弹出 [y/N] 确认）
 bash pve-setup.sh --create
 ```
 
-> 可按需追加参数覆盖默认值：`--ctid 108`、`--hostname maa-ezgui`、`--cores 4`、`--memory 6144`、`--disk 40`、`--storage local-lvm`、`--bridge vmbr0`、`--gpu renderD128`；若已有已关机的 Debian/Ubuntu CT，可改用 `bash pve-setup.sh --ctid <ID>`。随时可用 `bash pve-setup.sh --rollback --ctid <ID>` 撤销宿主机适配。详见[安装条件与回退](deploy/README.md#pve-lxc)。
+> 可按需追加参数覆盖默认值：`--ctid 108`、`--hostname maa-ezgui`、`--cores 4`、`--memory 6144`、`--disk 40`、`--storage local-lvm`、`--bridge vmbr0`、`--gpu renderD128`；若已有已关机的 Debian/Ubuntu CT，可改用 `bash pve-setup.sh --ctid <ID>`。详见[安装与发布说明](deploy/README.md#pve-lxc)。
 
 **第 2 步 · 在 PVE 控制台为新建的 LXC 安装面板**
 
-`pve-setup.sh` 会启动 CT，将安装脚本放入随机目录，并在末尾打印完整命令。复制该命令，保留原有的 `--repo` 和 `--release` 参数，先在末尾追加 `--dry-run` 演练，确认后执行原命令。
+`pve-setup.sh` 完成后会自动启动 CT 并在末尾打印完整安装命令，直接复制执行即可：
 
 ```bash
-pct exec <CTID> -- bash <pve-setup打印的路径> --repo <仓库> --release <版本> --dry-run
-pct exec <CTID> -- bash <pve-setup打印的路径> --repo <仓库> --release <版本>
+pct exec <CTID> -- bash <pve-setup打印的路径> --repo alvar-x/maa-EZGUI --release <版本>
 ```
 
 ---
@@ -45,9 +43,6 @@ pct exec <CTID> -- bash <pve-setup打印的路径> --repo <仓库> --release <�
 
 ```bash
 curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/bootstrap.sh
-# 先只读演练，检查依赖与安装计划
-bash bootstrap.sh --dry-run
-# 确认无误后正式安装
 sudo bash bootstrap.sh
 ```
 
@@ -56,9 +51,36 @@ sudo bash bootstrap.sh
 ### 第 3 步 · 首次打开面板完成引导
 
 1. 在可信网络（局域网或 Tailscale）中打开 `http://<主机IP>:8088`，设置管理员密码。
-2. 跟随总览页的**首次使用引导**完成环境检查、游戏安装与登录，并试跑一次任务。
+2. 跟随总览页的**首次使用引导**完成环境检查、游戏安装（支持 B 服官方源一键安装或本地上传 APK）与登录，并试跑一次任务。
 3. 在「任务与排程」中应用生效序列后，面板会在后台按时自动运行，关闭浏览器也不受影响。
-4. 如遇启动、投屏或网络异常，可执行 `maa-ezgui doctor`（或 `bash deploy/doctor.sh --standalone`）体检，详见[安装与发布说明](deploy/README.md)和[排障手册](docs/TROUBLESHOOTING.md)。
+4. 如遇启动、投屏或网络异常，可执行 `maa-ezgui doctor` 体检，详见[安装与发布说明](deploy/README.md)和[排障手册](docs/TROUBLESHOOTING.md)。
+
+---
+
+### 卸载与回滚
+
+**PVE 宿主机（需先停止目标 CT，并与 `pve-setup.sh` 放在同一目录执行）**
+
+```bash
+curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/pve-rollback.sh
+
+# 方式 A：仅撤销宿主机 BinderFS / systemd / LXC 适配（保留 CT 与磁盘数据）
+pct stop <CTID>
+bash pve-rollback.sh --ctid <CTID>
+
+# 方式 B：彻底卸载并销毁整台 CT（仅允许销毁本脚本创建的 CT，会要求再次输入 CTID 确认）
+pct stop <CTID>
+bash pve-rollback.sh --ctid <CTID> --purge-ct
+```
+
+**Linux 裸机、虚拟机或 LXC 容器内**
+
+```bash
+curl -fsSLO https://github.com/alvar-x/maa-EZGUI/releases/latest/download/bootstrap-rollback.sh
+
+# 停用并卸载面板服务、helper、sudoers 与 Compose 配置（默认保留数据库与游戏数据）
+sudo bash bootstrap-rollback.sh
+```
 
 ## 核心特性（v0.1）
 

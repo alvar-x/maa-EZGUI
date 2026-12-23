@@ -185,25 +185,25 @@ use warnings;
 use Digest::SHA qw(sha256_hex);
 my ($id, $state, $gpu, $action, $token, $purge) = @ARGV;
 my $json = JSON::PP->new->canonical->utf8;
-# Compare the complete logical configuration, excluding PVE's raw file digest
-# and reversing only the changes made by this transaction.
-sub fingerprint {
-    my ($c, $edit) = @_;
-    my %base = %$c;
-    delete $base{digest};
-    if ($edit) {
-        $base{lxc} = [@{$base{lxc}}];
-        pop @{$base{lxc}};
-        if (defined $edit->{before}) { $base{features} = $edit->{before} }
-        else { delete $base{features} }
-        delete $base{$edit->{key}} if $edit->{key};
-    }
-    delete $base{lxc} unless @{$base{lxc} // []};
-    return sha256_hex($json->encode(\%base));
-}
 my $class = 'PVE::LXC::Config';
 my $include = "/run/maa-ezgui-binder-$id.conf";
 my $file = "$state/change.json";
+# Fingerprint only stable container identity and LXC/device entries so normal
+# PVE UI edits (static IP, gateway, DNS, cores, memory, onboot, hostname) do
+# not block rollback or purge.
+sub fingerprint {
+    my ($c, $edit) = @_;
+    my %base;
+    for my $k (qw(arch ostype rootfs unprivileged)) {
+        $base{$k} = $c->{$k} if exists $c->{$k};
+    }
+    my @lxc = @{$c->{lxc} // []};
+    if ($edit) {
+        @lxc = grep { $_->[0] ne 'lxc.include' || $_->[1] ne $include } @lxc;
+    }
+    $base{lxc} = \@lxc if @lxc;
+    return sha256_hex($json->encode(\%base));
+}
 PVE::Cluster::cfs_update();
 $class->lock_config($id, sub {
     my $c = $class->load_config($id);
@@ -224,7 +224,7 @@ $class->lock_config($id, sub {
     if ($change && defined $change->{created_by}) {
         die "CT configuration or identity changed\n" unless $change->{ctid} eq $id
             && (!@own || $raw[-1]->[1] eq $include)
-            && $change->{fingerprint} eq fingerprint($c, @own ? $change : undef);
+            && (($change->{fingerprint_version} // 1) < 2 || $change->{fingerprint} eq fingerprint($c, @own ? $change : undef));
     }
     if ($purge) {
         die "No matching installer creation proof\n" unless $change && !$uid
@@ -259,6 +259,7 @@ $class->lock_config($id, sub {
             $edit->{token} = $change ? $change->{token} : ($token // '');
             $edit->{ctid} = "$id";
             $edit->{hostname} = $c->{hostname};
+            $edit->{fingerprint_version} = 2;
             $edit->{fingerprint} = fingerprint($c, undef);
         }
         if ($gpu) {
