@@ -785,7 +785,7 @@ sub PVE::LXC::Config::write_config {
         self.assertEqual(self.service.read_text(), "edited")
         self.service.write_text("service")
         config = json.loads(self.conf.read_text())
-        self.conf.write_text(json.dumps(dict(config, hostname="replacement")))
+        self.conf.write_text(json.dumps(dict(config, rootfs="local-lvm:vm-999-disk-0")))
         self.rollback("--purge-ct", answer="221\n", fail=True)
         self.conf.write_text(json.dumps(config))
         (self.state / "original.conf").write_text("changed")
