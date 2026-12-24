@@ -1,5 +1,14 @@
 # maa-EZGUI 未来版本规划（vNext / Step 3）
 
+## v0.1.5 待办（2026-12-24）
+
+- [x] **PVE 回滚指纹放宽与跨版本兼容**（已在 `v0.1.5-rc.2` 实测通过）：忽略 PVE 界面常规改动（静态 IP、网关、DNS、核数、内存、主机名），并兼容 `v0.1.4` 旧版 `change.json`。
+- [x] **精简 `README.md` 快速安装与卸载入口**（去掉 `--dry-run`，明确先 `pct stop <CTID>`）。
+- [x] **修复 `deploy/pve-setup.sh` 的 `check_mount()` 与 `binder.py` 规则同步**：兼容 `0600`（历史 CT）与 `0666`（新版 CT）节点权限，以及特权 CT 的 `lxc.cap.drop` / `apparmor unconfined` 规则文本。
+- [x] **优化 `--purge-ct` 二次确认提示**：改为「再次输入数字 `<id>` 确认永久销毁：」，避免误敲 `CTID ` 前缀。
+- [x] **文档补齐 BinderFS 动态主设备号规则**：在 `COMPATIBILITY.md` 与 `TROUBLESHOOTING.md` 明确禁止手工写死 `c 511:* rwm`，说明宿主机重启由 `pve-setup.sh` 生成的开机服务动态刷新设备号。
+- [ ] **国内网络代理与本地更新包导入**（见文末国内网络规划）。
+
 ## v0.1.4 待办（2026-12-22）
 
 ### PVE 只维护一条标准部署路径

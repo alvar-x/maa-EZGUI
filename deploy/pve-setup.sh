@@ -185,25 +185,25 @@ use warnings;
 use Digest::SHA qw(sha256_hex);
 my ($id, $state, $gpu, $action, $token, $purge) = @ARGV;
 my $json = JSON::PP->new->canonical->utf8;
-# Compare the complete logical configuration, excluding PVE's raw file digest
-# and reversing only the changes made by this transaction.
-sub fingerprint {
-    my ($c, $edit) = @_;
-    my %base = %$c;
-    delete $base{digest};
-    if ($edit) {
-        $base{lxc} = [@{$base{lxc}}];
-        pop @{$base{lxc}};
-        if (defined $edit->{before}) { $base{features} = $edit->{before} }
-        else { delete $base{features} }
-        delete $base{$edit->{key}} if $edit->{key};
-    }
-    delete $base{lxc} unless @{$base{lxc} // []};
-    return sha256_hex($json->encode(\%base));
-}
 my $class = 'PVE::LXC::Config';
 my $include = "/run/maa-ezgui-binder-$id.conf";
 my $file = "$state/change.json";
+# Fingerprint only stable container identity and LXC/device entries so normal
+# PVE UI edits (static IP, gateway, DNS, cores, memory, onboot, hostname) do
+# not block rollback or purge.
+sub fingerprint {
+    my ($c, $edit) = @_;
+    my %base;
+    for my $k (qw(arch ostype rootfs unprivileged)) {
+        $base{$k} = $c->{$k} if exists $c->{$k};
+    }
+    my @lxc = @{$c->{lxc} // []};
+    if ($edit) {
+        @lxc = grep { $_->[0] ne 'lxc.include' || $_->[1] ne $include } @lxc;
+    }
+    $base{lxc} = \@lxc if @lxc;
+    return sha256_hex($json->encode(\%base));
+}
 PVE::Cluster::cfs_update();
 $class->lock_config($id, sub {
     my $c = $class->load_config($id);
@@ -224,7 +224,7 @@ $class->lock_config($id, sub {
     if ($change && defined $change->{created_by}) {
         die "CT configuration or identity changed\n" unless $change->{ctid} eq $id
             && (!@own || $raw[-1]->[1] eq $include)
-            && $change->{fingerprint} eq fingerprint($c, @own ? $change : undef);
+            && (($change->{fingerprint_version} // 1) < 2 || $change->{fingerprint} eq fingerprint($c, @own ? $change : undef));
     }
     if ($purge) {
         die "No matching installer creation proof\n" unless $change && !$uid
@@ -259,6 +259,7 @@ $class->lock_config($id, sub {
             $edit->{token} = $change ? $change->{token} : ($token // '');
             $edit->{ctid} = "$id";
             $edit->{hostname} = $c->{hostname};
+            $edit->{fingerprint_version} = 2;
             $edit->{fingerprint} = fingerprint($c, undef);
         }
         if ($gpu) {
@@ -337,17 +338,20 @@ if os.path.lexists(runtime):
     info = runtime.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid or stat.S_IMODE(info.st_mode) != 0o600:
         sys.exit("冲突：Binder 规则文件不安全")
-    expected = ""
+    base = ""
     for name in ("binder", "hwbinder", "vndbinder"):
         node = root / name
         info = node.lstat()
-        if (not stat.S_ISCHR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+        if (not stat.S_ISCHR(info.st_mode) or stat.S_IMODE(info.st_mode) not in (0o600, 0o666)
                 or info.st_uid != uid or info.st_gid != uid):
             sys.exit(f"冲突：设备权限已变化 {node}")
         dev = info.st_rdev
-        expected += f"lxc.cgroup2.devices.allow = c {os.major(dev)}:{os.minor(dev)} rwm\n"
-        expected += f"lxc.mount.entry = {node} dev/{name} none bind,create=file 0 0\n"
-    if runtime.read_text() != expected:
+        base += f"lxc.cgroup2.devices.allow = c {os.major(dev)}:{os.minor(dev)} rwm\n"
+        base += f"lxc.mount.entry = {node} dev/{name} none bind,create=file 0 0\n"
+    allowed = {base}
+    if uid == 0:
+        allowed.add("lxc.cap.drop =\nlxc.apparmor.profile = unconfined\n" + base)
+    if runtime.read_text() not in allowed:
         sys.exit("冲突：Binder 规则已变化")
 print("mounted")
 PYTHON
@@ -402,7 +406,7 @@ if ((undo)); then
   fi
   if ((purge)); then
     echo "危险：永久删除 CT $id 的全部磁盘、游戏和面板数据，无法撤销！"
-    read -r -p "再次输入 CTID $id 确认永久销毁：" answer || die '输入中断，已取消'
+    read -r -p "再次输入数字 $id 确认永久销毁：" answer || die '输入中断，已取消'
     [[ $answer == "$id" ]] || die '编号不符，已取消'
   fi
   check_state

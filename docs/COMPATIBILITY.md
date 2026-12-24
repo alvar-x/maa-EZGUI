@@ -80,7 +80,7 @@
 ## 3. 开源部署兼容性自检清单
 
 在新机器（宿主机 / VM / Proxmox LXC）部署前，建议确认：
-1. **内核设备权限**：`/dev/binderfs/{binder,hwbinder,vndbinder}` 与 `/dev/dri/renderD128` 需对容器可用；若宿主机重启后权限重置，需通过 udev 或 systemd `tmpfiles.d` 持久化。
+1. **内核设备权限与动态主设备号**：`/dev/binderfs/{binder,hwbinder,vndbinder}` 与 `/dev/dri/renderD128` 需对容器可用。**Linux 内核每次重启宿主机都会动态分配 `binderfs` 主设备号（如 `511` / `237`），禁止在 `/etc/pve/lxc/<ID>.conf` 手工写死 `c 511:* rwm` 等静态设备号**；请使用 `deploy/pve-setup.sh` 自动生成的开机 `maa-ezgui-binder-<ID>.service` 在每次启动 CT 前动态生成当次真实设备号规则。
 2. **端口暴露策略**：
    - `8088`：`maa-EZGUI` 面板端口（自带登录认证与限流）。
    - `5555`（Redroid ADB）与 `8000`（`ws-scrcpy`）：推荐在正式切流后于 `docker-compose.yml` 中绑定至 `127.0.0.1:5555:5555` 与 `127.0.0.1:8000:8000`，仅经由面板认证访问。

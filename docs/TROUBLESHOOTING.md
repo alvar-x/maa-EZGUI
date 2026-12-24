@@ -34,7 +34,7 @@ grep -w binder /proc/filesystems
 
 **处理**
 
-- PVE LXC 请先确认目标 CT 编号，检查宿主机的 `maa-ezgui-binder-<ID>.service` 和 `pve-container@<ID>.service` 日志。按[宿主机安装说明](../deploy/README.md#pve-lxc)适配已停止的 CT。不要在容器内加载内核模块。CT 中只有传统路径的三个设备也可以工作。若权限被拒绝，请核对 UID 映射及实际设备号，避免放行全部设备。
+- PVE LXC 请先确认目标 CT 编号，检查宿主机的 `maa-ezgui-binder-<ID>.service` 和 `pve-container@<ID>.service` 日志。按[宿主机安装说明](../deploy/README.md#pve-lxc)适配已停止的 CT。不要在容器内加载内核模块。**注意：Linux 内核每次重启宿主机都会动态分配 `binderfs` 主设备号（例如从 `511` 变为 `237`），禁止在 `lxc.conf` 中手工写死 `c 511:* rwm` 静态设备号**；`pve-setup.sh` 生成的开机服务会在每次启动 CT 前动态生成真实主设备号规则，宿主机重启后自动恢复。CT 中只有传统路径的三个设备也可以工作。若权限被拒绝，请核对 UID 映射及实际设备号，避免放行全部设备。
 - 裸机和虚拟机使用 `bootstrap.sh` 自动准备缺失的设备。只有 `binder-control` 时检查 `maa-ezgui-binder.service` 日志。Ubuntu 会尝试安装匹配运行内核的额外模块包。若当前内核不提供 BinderFS，请更换支持它的内核。使用自定义 Compose 时检查三个设备挂载源和系统实际路径一致。
 - 设备文件存在仍可能受 cgroup 权限限制。安装器会实际尝试打开三个节点并创建匿名内存文件，最终以 Android 能否正常启动为准。
 
