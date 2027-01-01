@@ -183,6 +183,13 @@ printf '\033[31mFight Start\033[0m\nFight Completed' >&2
 	if outcome.CompletedCnt != 1 || outcome.StepResults[0].AttemptID != "pin" {
 		test.Fatal(outcome)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "cache")); !os.IsNotExist(err) {
+		test.Fatal("attempt cache not removed", err)
+	}
+	for _, name := range []string{"input.toml", "state", "config"} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		must(test, err)
+	}
 	for path, want := range map[string]string{filepath.Join(dir, "stdout.log"): "raw output\n", filepath.Join(dir, "stderr.log"): "\x1b[31mFight Start\x1b[0m\nFight Completed", filepath.Join(bundle, "cache/resource/tasks/tasks.json"): "tasks"} {
 		data, err := os.ReadFile(path)
 		must(test, err)

@@ -494,9 +494,12 @@ export async function fetchDateSchedule(id: string): Promise<DateScheduleInstanc
   }
 }
 
+let sseReconnectRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
 export function startSSE() {
   if (unsubscribeSSE) return
   appState.sseConnected = true
+  let disconnected = false
   unsubscribeSSE = subscribeEvents(
     (ev) => {
       appState.sseConnected = true
@@ -543,12 +546,30 @@ export function startSSE() {
       }
     },
     () => {
+      disconnected = true
       appState.sseConnected = false
+    },
+    () => {
+      appState.sseConnected = true
+      if (!disconnected) return
+      disconnected = false
+      if (sseReconnectRefreshTimer) clearTimeout(sseReconnectRefreshTimer)
+      sseReconnectRefreshTimer = setTimeout(() => {
+        sseReconnectRefreshTimer = null
+        if (!appState.auth.authenticated) return
+        void refreshOverview()
+        void refreshIncidents().catch(() => {})
+        void refreshUpdateStatus().catch(() => {})
+      }, 250)
     },
   )
 }
 
 export function stopSSE() {
+  if (sseReconnectRefreshTimer) {
+    clearTimeout(sseReconnectRefreshTimer)
+    sseReconnectRefreshTimer = null
+  }
   if (unsubscribeSSE) {
     unsubscribeSSE()
     unsubscribeSSE = null
@@ -606,6 +627,11 @@ async function releaseLease() {
       // already expired
     }
   }
+}
+
+export function clearActiveLeaseLocal() {
+  stopLeaseHeartbeat()
+  appState.activeLease = null
 }
 
 export async function releaseActiveLease() {

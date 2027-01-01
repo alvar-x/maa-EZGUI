@@ -1,9 +1,12 @@
 package incident
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -80,5 +83,64 @@ func TestWebhookBlocksLoopbackAndPrivateIPs(t *testing.T) {
 	case <-hit:
 		t.Fatal("webhook should have rejected loopback IP")
 	case <-time.After(250 * time.Millisecond):
+	}
+}
+
+type blockedEvidence struct {
+	domain.DeviceAdapter
+	logcat, screenshot bool
+	event              string
+}
+
+func (b *blockedEvidence) CaptureLogcat(ctx context.Context, path string, lines int) error {
+	<-ctx.Done()
+	b.logcat = true
+	return ctx.Err()
+}
+
+func (b *blockedEvidence) CaptureScreenshot(ctx context.Context, path string) error {
+	<-ctx.Done()
+	b.screenshot = true
+	return ctx.Err()
+}
+
+func (b *blockedEvidence) Publish(kind string, payload any) {
+	b.event = kind
+}
+
+func TestEvidenceTimeoutStillPersistsAndNotifies(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	received := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received <- struct{}{} }))
+	defer srv.Close()
+	if err := st.SetSetting(t.Context(), "panel.settings", `{"webhookUrl":"`+srv.URL+`/bot/v2/hook/test"}`); err != nil {
+		t.Fatal(err)
+	}
+	dev := &blockedEvidence{}
+	c := NewCollector(st, dev, dev)
+	c.allowLocalWebhook = true
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	inc, err := c.Collect(ctx, domain.IncidentCollectRequest{AttemptDir: t.TempDir(), Category: "test", Summary: "failed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dev.logcat || !dev.screenshot || dev.event != "incident.created" || ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("capture/event: %+v, context: %v", dev, ctx.Err())
+	}
+	if _, err := st.GetIncident(t.Context(), inc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(inc.EvidencePath, "meta.json")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-received:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing incident webhook")
 	}
 }

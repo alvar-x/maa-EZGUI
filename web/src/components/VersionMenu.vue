@@ -72,7 +72,7 @@ async function handlePanelUpdate(enabled?: boolean) {
 }
 
 async function handleRestart() {
-  if (!window.confirm('确认安全重启 maa-EZGUI 控制面？（将等待当前任务与投屏释放后由 systemd 拉起）')) return
+  if (!window.confirm('确认安全重启 maa-EZGUI 控制面？（若当前无任务、投屏或更新占用，将立即由 systemd 重启）')) return
   busy.value = true
   try {
     const res = await api.restartPanel()

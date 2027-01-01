@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/maa-ezgui/maa-ezgui/internal/maa"
+	"github.com/maa-ezgui/maa-ezgui/internal/sequence"
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
 )
 
@@ -235,26 +237,57 @@ func (m *Manager) stage(ctx context.Context, c *store.UpdateCandidate, v Manifes
 	if err != nil {
 		return err
 	}
-	// DryRun validates the frozen resources for each task.
-	if len(tasks) == 0 {
+	active, err := sequence.NewEngine(m.Store, m.Tasks, nil).ActiveTasks(ctx)
+	if err != nil {
+		return err
+	}
+	queued, err := m.Store.QueuedSnapshots(ctx)
+	if err != nil {
+		return err
+	}
+	cli := maa.NewCLIExecutor(maa.CLIConfig{BundleRoot: view, ADBAddress: m.ADBAddr, UserFilesDir: filepath.Join(m.DataDir, "maa-files")})
+	seen := make(map[[sha256.Size]byte]bool)
+	check := func(name, toml string) error {
+		hash := sha256.Sum256([]byte(toml))
+		if seen[hash] {
+			return nil
+		}
+		seen[hash] = true
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if _, err := cli.DryRun(runCtx, toml); err != nil {
+			return fmt.Errorf("任务 %s 预检失败: %w", name, err)
+		}
+		return nil
+	}
+	for _, t := range append(tasks, active...) {
+		snap, _, _, err := m.Tasks.FreezeTask(t)
+		if err != nil {
+			return err
+		}
+		if err := check(t.Name, snap.Compiled.TOML); err != nil {
+			return err
+		}
+	}
+	for _, snap := range queued {
+		if snap.Compiled == nil {
+			compiled, err := m.Tasks.Compiler().CompileSnapshot(snap)
+			if err != nil {
+				return err
+			}
+			snap.Compiled = &compiled
+		}
+		if err := check(snap.TaskName, snap.Compiled.TOML); err != nil {
+			return err
+		}
+	}
+	// With no tasks, still validate the candidate's frozen resources.
+	if len(seen) == 0 {
 		mirror, err := maa.NewFrozenMirror(dir)
 		if err != nil {
 			return err
 		}
 		mirror.Close()
-	}
-	cli := maa.NewCLIExecutor(maa.CLIConfig{BundleRoot: view, ADBAddress: m.ADBAddr, UserFilesDir: filepath.Join(m.DataDir, "maa-files")})
-	for _, t := range tasks {
-		snap, _, _, err := m.Tasks.FreezeTask(t)
-		if err != nil {
-			return err
-		}
-		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		_, err = cli.DryRun(runCtx, snap.Compiled.TOML)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("任务 %s 预检失败: %w", t.Name, err)
-		}
 	}
 	if err := m.transition(ctx, c, "ready"); err != nil {
 		return err

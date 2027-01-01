@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Clock, Gamepad2, Monitor, Smartphone, Sparkles, Terminal, X } from 'lucide-vue-next'
 import { api, ApiError } from '@/api/client'
+import { overviewPostAction } from '@/core/overview'
 import {
   appState,
   buildCanonical8Steps,
@@ -47,7 +48,7 @@ watch(
 // Overview "一键长草" state: defaults to "新任务" (canonical 8 MAA PC steps), or selects stored task
 const selectedTaskKey = ref<string>(NEW_TASK_VALUE)
 const draftSteps = ref<StepInstance[]>([])
-const draftPostAction = ref<PostAction>('keep_alive')
+const draftPostAction = ref<PostAction>(overviewPostAction())
 const selectedStepId = ref<string>('')
 const mobileDrawerOpen = ref(false)
 const busyAction = ref<string>('')
@@ -81,7 +82,7 @@ const enabledStepCount = computed(() => draftSteps.value.filter((s) => s.enabled
 function resetToDefaultNewTask() {
   selectedTaskKey.value = NEW_TASK_VALUE
   draftSteps.value = buildCanonical8Steps(appState.schemas)
-  draftPostAction.value = 'keep_alive'
+  draftPostAction.value = overviewPostAction()
   selectedStepId.value = draftSteps.value[0]?.id ?? ''
 }
 
@@ -94,7 +95,7 @@ function handleTaskDropdownChange(val: string) {
   if (!t?.visual) return
   selectedTaskKey.value = t.id
   draftSteps.value = JSON.parse(JSON.stringify(t.visual.steps)) as StepInstance[]
-  draftPostAction.value = t.visual.postAction || 'keep_alive'
+  draftPostAction.value = overviewPostAction(t.visual.postAction)
   selectedStepId.value = draftSteps.value[0]?.id ?? ''
 }
 

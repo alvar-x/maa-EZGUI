@@ -137,6 +137,7 @@ func (coord *Coordinator) ShutdownVM(ctx context.Context) error {
 		if state.deviceOps > 0 || state.active != nil || state.state.Operation != domain.OpNone || state.opening || state.screenStopping || state.state.DeviceState == domain.DeviceBooting || state.state.DeviceState == domain.DeviceStopping {
 			return store.ErrConflict
 		}
+		state.runKeepAlive = false
 		// Release all screen leases cleanly before power-off
 		for id, item := range state.leases {
 			if item.ready != nil {
@@ -523,9 +524,10 @@ func (coord *Coordinator) SetPowerPolicy(ctx context.Context, policy domain.Powe
 	}
 	return coord.call(ctx, func(state *actor) error {
 		cur := normalizePowerPolicy(state.state.PowerPolicy, state.state.KeepAlive)
-		if cur == policy {
+		if cur == policy && !state.runKeepAlive {
 			return nil
 		}
+		state.runKeepAlive = false
 		state.state.PowerPolicy = policy
 		state.state.KeepAlive = policy == domain.PowerPolicyAlwaysOn
 		state.syncGrace()

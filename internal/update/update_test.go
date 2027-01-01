@@ -586,7 +586,8 @@ func TestOfficialMAADiscovery(t *testing.T) {
 	}
 }
 
-func TestOfficialMAAStageAndRollback(t *testing.T) {
+func officialStageFixture(t *testing.T) (*Manager, string, func(string), string) {
+	t.Helper()
 	m, _, _ := fixture(t)
 	ctx := t.Context()
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("archive")))
@@ -596,7 +597,7 @@ func TestOfficialMAAStageAndRollback(t *testing.T) {
 		}
 		io.WriteString(w, releaseJSON("v6.24.0", digest))
 	}))
-	defer proxy.Close()
+	t.Cleanup(proxy.Close)
 	m.Source = OfficialSource{Store: m.Store, testOrigin: "http://release.test"}
 	if err := m.Store.SetSetting(ctx, "panel.settings", fmt.Sprintf(`{"updateProxyUrl":%q}`, proxy.URL)); err != nil {
 		t.Fatal(err)
@@ -665,7 +666,69 @@ esac
 	if err != nil || status.MAA.CurrentVersion != "v6.23.4" || status.MAA.Status != "observing" || status.MAA.Candidate.IdentityHash != digest {
 		t.Fatal(status, err)
 	}
-	id := status.MAA.Candidate.ID
+	return m, script, writeCLI, status.MAA.Candidate.ID
+}
+
+func TestStageChecksDetachedAndQueuedSnapshots(t *testing.T) {
+	for _, kind := range []string{"single", "calendar", "queued"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			m, script, writeCLI, _ := officialStageFixture(t)
+			writeCLI(strings.Replace(script, "echo dry-run", `if grep -q obsolete "$3"; then exit 1; fi
+    echo dry-run`, 1))
+			source, err := m.Tasks.CreateSingleTask(ctx, domain.SingleTask{Name: "旧版任务", Mode: domain.TaskModeSource, SourceContent: "[[tasks]]\ntype = 'obsolete'\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "queued" {
+				_, raw, _, err := m.Tasks.FreezeTask(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := m.Store.InsertRun(ctx, domain.Run{ID: "queued", Origin: domain.OriginManual, Status: domain.RunQueued, SnapshotJSON: raw}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				block := domain.SequenceBlock{Kind: domain.SeqBlockSingle, RefID: source.ID, LocalTime: "12:00"}
+				if kind == "calendar" {
+					d := domain.DateScheduleInstance{ID: "future", Name: "日期排程", StartDate: "2099-01-01", EndDate: "2099-01-01", Entries: []domain.PlanEntry{{TaskID: source.ID, LocalTime: "12:00"}}}
+					if err := m.Store.SaveDateScheduleInstance(ctx, &d); err != nil {
+						t.Fatal(err)
+					}
+					block = domain.SequenceBlock{Kind: domain.SeqBlockDateSchedule, RefID: d.ID}
+				}
+				if _, err := m.Store.SaveActiveSequence(ctx, domain.ActiveSequence{Blocks: []domain.SequenceBlock{block}}, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.Store.DeleteOrArchiveSingleTask(ctx, source.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Apply(ctx, "maa", true); err == nil || !strings.Contains(err.Error(), "旧版任务 预检失败") {
+				t.Fatalf("expected rejection of %s snapshot, got %v", kind, err)
+			}
+			if active, err := m.current(); err != nil || active != "system" {
+				t.Fatal(active, err)
+			}
+		})
+	}
+}
+
+func TestOfficialMAAStageAndRollback(t *testing.T) {
+	ctx := t.Context()
+	m, script, writeCLI, id := officialStageFixture(t)
+	// A queued copy of a template should not add a second dry-run.
+	original, err := m.Store.GetSingleTask(ctx, "task-bili-daily")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, _, err := m.Tasks.FreezeTask(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.InsertRun(ctx, domain.Run{ID: "duplicate", Origin: domain.OriginManual, Status: domain.RunQueued, SnapshotJSON: raw}); err != nil {
+		t.Fatal(err)
+	}
 	staged := filepath.Join(m.root(), "staging", id)
 	for _, tc := range []struct{ before, after, problem string }{
 		{"printf 'archive' > cache/", "printf 'archive' > cache/other-", "SHA-256"},
@@ -724,7 +787,7 @@ esac
 	if err != nil || string(manifest) != `{"source":"official_cli","version":"v6.24.0"}` {
 		t.Fatal(string(manifest), err)
 	}
-	status, err = m.Status(ctx)
+	status, err := m.Status(ctx)
 	if err != nil || status.MAA.CurrentVersion != "v6.24.0" || status.MAA.PreviousVersion != "v6.23.4" || !status.MAA.CanRollback {
 		t.Fatal(status, err)
 	}

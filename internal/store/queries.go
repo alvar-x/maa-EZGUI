@@ -641,6 +641,27 @@ func (s *Store) CountQueuedRuns(ctx context.Context) (int, error) {
 	return cnt, err
 }
 
+func (s *Store) QueuedSnapshots(ctx context.Context) ([]domain.RunSnapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT snapshot_json FROM run WHERE status='queued' ORDER BY available_at,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.RunSnapshot
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var snap domain.RunSnapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return nil, err
+		}
+		out = append(out, snap)
+	}
+	return out, rows.Err()
+}
+
 // NextEligibleRun selects the next queued run ready to execute.
 // If allowScheduled is false (e.g., manual screen lease active), only explicit manual/overview runs are eligible.
 func (s *Store) NextEligibleRun(ctx context.Context, nowMs int64, allowScheduled bool) (*domain.Run, error) {

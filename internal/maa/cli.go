@@ -124,6 +124,7 @@ func (executor *CLIExecutor) Run(ctx context.Context, req domain.ExecutionReques
 		if !filepath.IsLocal(req.BundleID) || filepath.Base(req.BundleID) != req.BundleID || req.BundleID == "." || executor.cfg.BundleRoot == "" {
 			return failed, errors.New("invalid bundle ID")
 		}
+		defer os.RemoveAll(cache)
 		bundle, absErr := filepath.Abs(filepath.Join(executor.cfg.BundleRoot, "releases", req.BundleID))
 		if absErr != nil {
 			return failed, absErr

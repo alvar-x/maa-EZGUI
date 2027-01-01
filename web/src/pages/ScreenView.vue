@@ -29,6 +29,7 @@ import IosSelect from '@/components/IosSelect.vue'
 import { useScreenStream } from '@/core/screenStream'
 import {
   appState,
+  clearActiveLeaseLocal,
   clientId,
   refreshOverview,
   releaseActiveLease,
@@ -220,10 +221,8 @@ function requestShutdownVM() {
     onConfirm: async () => {
       busy.value = true
       try {
-        if (appState.activeLease) {
-          await releaseActiveLease()
-        }
         await api.shutdownVM()
+        clearActiveLeaseLocal()
         await refreshOverview()
         fileEntries.value = []
         showToast('安卓虚拟机已安全关闭', 'info')

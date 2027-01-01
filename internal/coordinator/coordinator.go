@@ -61,10 +61,12 @@ type actor struct {
 	opening, screen                     bool
 	screenStopping                      bool
 	panelActive                         bool
+	runKeepAlive                        bool // Runtime only, independent of the persisted power policy.
 	graceTimer, queueTimer, healthTimer Timer
 	probing, retryInitialProbe          bool
 	deviceOps, disruptiveOps            int
 	active                              *execution
+	nextCleanup                         time.Time
 }
 
 var _ domain.CoordinatorService = (*Coordinator)(nil)
@@ -116,6 +118,7 @@ func (coord *Coordinator) Start(ctx context.Context) error {
 			}
 		}()
 		close(coord.ready)
+		state.scheduleCleanup()
 		report(state.drain())
 		for {
 			select {
@@ -212,7 +215,7 @@ func normalizePowerPolicy(policy domain.PowerPolicy, keepAlive bool) domain.Powe
 
 func (state *actor) shouldHoldPower() bool {
 	policy := normalizePowerPolicy(state.state.PowerPolicy, state.state.KeepAlive)
-	if policy == domain.PowerPolicyAlwaysOn {
+	if state.runKeepAlive || policy == domain.PowerPolicyAlwaysOn {
 		return true
 	}
 	if policy == domain.PowerPolicyPanelActive && state.panelActive {
@@ -228,7 +231,9 @@ func (state *actor) shouldHoldPower() bool {
 }
 
 func (state *actor) changed() error {
-	if state.state.DeviceState != domain.DeviceOff {
+	if state.state.DeviceState == domain.DeviceOff || state.state.DeviceState == domain.DeviceFault {
+		state.runKeepAlive = false
+	} else {
 		state.retryInitialProbe = false
 	}
 	state.state.PowerPolicy = normalizePowerPolicy(state.state.PowerPolicy, state.state.KeepAlive)
@@ -258,7 +263,7 @@ func probeReady(probe domain.DeviceProbe) bool {
 }
 
 func (state *actor) needsHealthCheck() bool {
-	return state.state.DeviceState == domain.DeviceReady || (state.retryInitialProbe && state.state.DeviceState == domain.DeviceOff)
+	return state.state.DeviceState == domain.DeviceReady || state.retryInitialProbe
 }
 
 func (state *actor) canProbe() bool {
@@ -267,7 +272,7 @@ func (state *actor) canProbe() bool {
 }
 
 func (state *actor) scheduleHealthCheck() {
-	if state.caps.TargetKind == "sim" || state.healthTimer != nil || state.probing ||
+	if (state.caps.TargetKind == "sim" && !state.retryInitialProbe) || state.healthTimer != nil || state.probing ||
 		!state.needsHealthCheck() || state.state.Operation != domain.OpNone {
 		return
 	}
@@ -296,9 +301,8 @@ func (state *actor) checkHealth() error {
 			if err != nil {
 				return err
 			}
-			current.retryInitialProbe = false
 			if probeReady(probe) {
-				if current.state.DeviceState == domain.DeviceOff {
+				if current.state.DeviceState != domain.DeviceReady {
 					current.state.DeviceState = domain.DeviceReady
 					current.screen = probe.ScreenRunning
 					current.syncGrace()
@@ -310,6 +314,11 @@ func (state *actor) checkHealth() error {
 				return nil
 			}
 			current.screen = false
+			if !probe.ContainerRunning {
+				current.retryInitialProbe = false
+			} else if current.state.DeviceState == domain.DeviceFault {
+				return nil
+			}
 			current.state.DeviceState = domain.DeviceOff
 			if probe.ContainerRunning {
 				// Allow explicit shutdown of a running but disconnected VM.
@@ -355,7 +364,14 @@ func (state *actor) reconcile() error {
 	if probe.ContainerRunning {
 		if !probe.ADBConnected || !probe.BootCompleted {
 			if err := state.Device.BootAndWait(state.ctx); err != nil {
-				return err
+				if state.ctx.Err() != nil {
+					return state.ctx.Err()
+				}
+				slog.Warn("initial device boot failed, retrying probe in background", "error", err)
+				state.state.DeviceState = domain.DeviceFault
+				state.state.GraceUntil = nil
+				state.retryInitialProbe = true
+				return state.changed()
 			}
 		}
 		state.state.DeviceState = domain.DeviceReady
