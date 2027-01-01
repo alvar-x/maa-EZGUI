@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maa-ezgui/maa-ezgui/internal/coordinator"
 	"github.com/maa-ezgui/maa-ezgui/internal/device"
 	"github.com/maa-ezgui/maa-ezgui/internal/domain"
+	"github.com/maa-ezgui/maa-ezgui/internal/maa"
 	"github.com/maa-ezgui/maa-ezgui/internal/store"
 	"github.com/maa-ezgui/maa-ezgui/internal/task"
 	"github.com/maa-ezgui/maa-ezgui/internal/update"
@@ -1177,6 +1179,101 @@ func TestValidateMAAJSONContent(t *testing.T) {
 	for _, tc := range invalidCases {
 		if err := validateMAAJSONContent(tc.body); err == nil {
 			t.Fatalf("%s unexpectedly accepted", tc.name)
+		}
+	}
+}
+
+func TestRestartReservesIdleCoordinator(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	coord := coordinator.New(coordinator.Config{Store: st, AttemptsDir: t.TempDir(), Device: device.NewSimAdapter(device.SimConfig{}), Executor: maa.NewSimExecutor(maa.SimConfig{})})
+	if err := coord.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer coord.Stop(context.Background())
+	restarted := make(chan struct{}, 3)
+	s := &Server{cfg: ServerConfig{Coordinator: coord, OnRestart: func() { restarted <- struct{}{} }}}
+	request := func(want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.handleRestart(rec, httptest.NewRequest("POST", "/api/v1/system/restart", nil))
+		if rec.Code != want || want == 409 && !strings.Contains(rec.Body.String(), "稍后重试") {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+	}
+	lease, err := coord.OpenScreen(ctx, "tab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(409)
+	select {
+	case <-restarted:
+		t.Fatal("restarted with live lease")
+	case <-time.After(350 * time.Millisecond):
+	}
+	if err := coord.ReleaseLease(ctx, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	request(200)
+	request(409)
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("restart callback missing")
+	}
+}
+
+func TestIncidentLogHeadAndTail(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.InsertRun(ctx, domain.Run{ID: "run", Origin: domain.OriginManual, Status: domain.RunFailed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAttempt(ctx, domain.Attempt{ID: "a", RunID: "run", Status: domain.AttemptFailed}); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	dir := filepath.Join(base, "a")
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertIncident(ctx, domain.Incident{ID: "inc", AttemptID: "a", EvidencePath: evidence}); err != nil {
+		t.Fatal(err)
+	}
+	first, last := strings.Repeat("A", 64<<10), strings.Repeat("Z", 192<<10)
+	for path, data := range map[string]string{
+		"stdout.log": first + "middle" + last, "stderr.log": first + last,
+		"evidence/logcat.txt": first + "middle" + last,
+		"evidence/meta.json":  `{"summary":"` + first + last + `"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{cfg: ServerConfig{Store: st, AttemptsDir: base}}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetPathValue("incidentId", "inc")
+	rec := httptest.NewRecorder()
+	s.handleIncident(rec, req)
+	var got IncidentDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.MAA.Truncated || !got.Android.Truncated || got.MAA.Stderr != first+last || got.Meta == nil {
+		t.Fatal("wrong truncation flags, exact-limit log or metadata")
+	}
+	for _, data := range []string{got.MAA.Stdout, got.Android.Logcat} {
+		if !strings.HasPrefix(data, first) || !strings.HasSuffix(data, last) || !strings.Contains(data, "中间部分已省略") || strings.Contains(data, "middle") {
+			t.Fatal("missing head, tail or truncation notice")
 		}
 	}
 }

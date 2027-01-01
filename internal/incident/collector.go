@@ -51,20 +51,26 @@ func (c *Collector) Collect(ctx context.Context, req domain.IncidentCollectReque
 	// Capture Android logcat & failure screenshot with short independent timeouts so failure never blocks incident creation.
 	if c.device != nil && evidenceDir != "" {
 		logcatPath := filepath.Join(evidenceDir, "logcat.txt")
-		lcCtx, cancelLC := context.WithTimeout(ctx, 5*time.Second)
+		lcCtx, cancelLC := context.WithTimeout(ctx, 4*time.Second)
 		if err := c.device.CaptureLogcat(lcCtx, logcatPath, 500); err == nil {
 			artifacts["logcat"] = "logcat.txt"
 		}
 		cancelLC()
 
 		shotPath := filepath.Join(evidenceDir, "failure.png")
-		shCtx, cancelSH := context.WithTimeout(ctx, 5*time.Second)
+		shCtx, cancelSH := context.WithTimeout(ctx, 4*time.Second)
 		if err := c.device.CaptureScreenshot(shCtx, shotPath); err == nil {
 			artifacts["screenshot"] = "failure.png"
 		}
 		cancelSH()
 	}
 
+	// Evidence may exhaust the caller's deadline. Respect explicit shutdown.
+	if ctx.Err() == context.Canceled {
+		return nil, ctx.Err()
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if evidenceDir != "" {
 		if b, err := json.MarshalIndent(meta, "", "  "); err == nil {
 			_ = os.WriteFile(filepath.Join(evidenceDir, "meta.json"), b, 0o640)
@@ -85,7 +91,7 @@ func (c *Collector) Collect(ctx context.Context, req domain.IncidentCollectReque
 		EvidencePath: evidenceDir,
 		CreatedAt:    now,
 	}
-	if err := c.store.InsertIncident(ctx, inc); err != nil {
+	if err := c.store.InsertIncident(saveCtx, inc); err != nil {
 		return nil, err
 	}
 	if c.pub != nil {

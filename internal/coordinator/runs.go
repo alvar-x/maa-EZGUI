@@ -157,7 +157,9 @@ func (state *actor) startRun(run domain.Run, snapshot domain.RunSnapshot) error 
 		return err
 	}
 	active.ctx, active.cancel = context.WithCancel(state.ctx)
+	previousPower, previousHold, previousProbe := state.state.DeviceState, state.runKeepAlive, state.retryInitialProbe
 	state.active = active
+	state.runKeepAlive = false
 	state.state.Operation, state.state.OperationID, state.state.ActiveAttemptID = domain.OpPrelaunch, attempt.OperationID, attempt.ID
 	state.state.GraceUntil = nil
 	boot := setupErr == nil && state.state.DeviceState != domain.DeviceReady
@@ -165,6 +167,20 @@ func (state *actor) startRun(run domain.Run, snapshot domain.RunSnapshot) error 
 		state.state.DeviceState = domain.DeviceBooting
 	}
 	if err := state.changed(); err != nil {
+		active.cancel()
+		attempt.Status, attempt.FailureClass = domain.AttemptFailed, "persistence"
+		if terminalErr := state.terminal(attempt, domain.RunFailed, nil); terminalErr != nil {
+			report(terminalErr)
+			now := state.now()
+			attempt.FinishedAt = &now
+			report(state.Store.UpdateAttempt(state.ctx, attempt))
+			report(state.Store.UpdateRunStatus(state.ctx, attempt.RunID, domain.RunFailed, nil, &now))
+		}
+		state.active = nil
+		state.clearOperation()
+		state.state.DeviceState, state.runKeepAlive, state.retryInitialProbe = previousPower, previousHold, previousProbe
+		state.syncGrace()
+		report(state.changed())
 		return err
 	}
 	state.publish("run.started", map[string]any{"runId": run.ID, "attemptId": attempt.ID, "taskName": snapshot.TaskName})
@@ -212,11 +228,11 @@ func (state *actor) execute() error {
 	active := state.active
 	active.attempt.Phase, active.attempt.Status = "running", domain.AttemptRunning
 	if err := state.Store.UpdateAttempt(state.ctx, active.attempt); err != nil {
-		return err
+		return state.finish(domain.ExecutionOutcome{FailureClass: "persistence"}, err)
 	}
 	state.state.Operation = domain.OpRunning
 	if err := state.changed(); err != nil {
-		return err
+		return state.finish(domain.ExecutionOutcome{FailureClass: "persistence"}, err)
 	}
 	state.openNext()
 	state.workers.Go(func() {
@@ -373,9 +389,7 @@ func (state *actor) finish(outcome domain.ExecutionOutcome, runErr error) error 
 		}
 		if state.Collector != nil {
 			state.state.Operation = domain.OpRecovering
-			if err := state.changed(); err != nil {
-				return err
-			}
+			report(state.changed())
 			summary := fmt.Sprintf("MAA %s (exit %d)", attempt.FailureClass, outcome.ExitCode)
 			if runErr != nil {
 				summary = runErr.Error()
@@ -390,9 +404,6 @@ func (state *actor) finish(outcome domain.ExecutionOutcome, runErr error) error 
 			})
 			return nil
 		}
-	} else if active.request.Compiled.PostAction == domain.PostKeepAlive {
-		state.state.PowerPolicy = domain.PowerPolicyAlwaysOn
-		state.state.KeepAlive = true
 	}
 	return state.complete(status, retry)
 }
@@ -414,24 +425,31 @@ func (state *actor) collect(request domain.IncidentCollectRequest) string {
 
 func (state *actor) complete(status domain.RunStatus, retry *int64) error {
 	attempt := state.active.attempt
-	if err := state.terminal(attempt, status, retry); err != nil {
-		return err
+	terminalErr := state.terminal(attempt, status, retry)
+	if terminalErr != nil {
+		// A rolled-back transaction leaves idx_single_active occupied.
+		now := state.now()
+		attempt.Status, attempt.FailureClass, attempt.FinishedAt = domain.AttemptFailed, "persistence", &now
+		report(state.Store.UpdateAttempt(state.ctx, attempt))
+		report(state.Store.UpdateRunStatus(state.ctx, attempt.RunID, domain.RunFailed, nil, &now))
 	}
+	state.runKeepAlive = terminalErr == nil && status == domain.RunSucceeded && state.active.request.Compiled.PostAction == domain.PostKeepAlive
 	state.active = nil
 	state.clearOperation()
 	if state.state.GraceUntil == nil {
 		state.beginGrace()
 	}
-	if err := state.changed(); err != nil {
-		return err
+	changeErr := state.changed()
+	state.scheduleCleanup()
+	if terminalErr == nil {
+		event := "run.finished"
+		if retry != nil {
+			event = "run.queued"
+		}
+		state.publish(event, map[string]any{"attemptId": attempt.ID, "runId": attempt.RunID, "status": status, "availableAt": retry})
 	}
-	event := "run.finished"
-	if retry != nil {
-		event = "run.queued"
-	}
-	state.publish(event, map[string]any{"attemptId": attempt.ID, "runId": attempt.RunID, "status": status, "availableAt": retry})
 	state.openNext()
-	return state.drain()
+	return errors.Join(terminalErr, changeErr, state.drain())
 }
 
 func (state *actor) terminal(attempt domain.Attempt, status domain.RunStatus, retry *int64) error {

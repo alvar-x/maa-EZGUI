@@ -634,7 +634,7 @@ func setupMonitored(t *testing.T) (*fixture, *monitoredTarget) {
 	t.Cleanup(func() { must(t, db.Close()) })
 	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
 	dev := &monitoredTarget{target: &target{SimAdapter: device.NewSimAdapter(device.SimConfig{})}, upload: make(chan struct{})}
-	coord := New(Config{Device: dev, Store: db, Clock: clock, Executor: maa.NewSimExecutor(maa.SimConfig{})})
+	coord := New(Config{Device: dev, Store: db, Clock: clock, AttemptsDir: t.TempDir(), Executor: maa.NewSimExecutor(maa.SimConfig{})})
 	must(t, coord.Start(t.Context()))
 	t.Cleanup(func() { must(t, coord.Stop(context.Background())) })
 	must(t, coord.OpenVM(t.Context()))
@@ -748,6 +748,152 @@ func TestEarlyExitClearsStateAndAllowsRetry(t *testing.T) {
 			if s := f.snapshot(t); s.Device.DeviceState != domain.DeviceReady || s.ActiveLeaseCount != 1 {
 				t.Fatal(s)
 			}
+		})
+	}
+}
+
+func (f *fixture) restartCoordinator(t *testing.T) {
+	t.Helper()
+	must(t, f.Stop(t.Context()))
+	restarted := New(f.cfg)
+	must(t, restarted.Start(t.Context()))
+	t.Cleanup(func() { must(t, restarted.Stop(context.Background())) })
+	f.Coordinator = restarted
+}
+
+func TestRunKeepAliveIsTransient(t *testing.T) {
+	for _, action := range []string{"shutdown", "restart", "release", "same policy", "external stop", "fault"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			f, dev := setupMonitored(t)
+			f.queueSnapshot(t, "hold", domain.OriginManual, nil, `{"compiled":{"postAction":"keep_alive","steps":[]}}`)
+			f.waitRun(t, "hold", domain.RunSucceeded)
+			stored, err := f.db.GetDeviceState(ctx)
+			must(t, err)
+			if stored.PowerPolicy != domain.PowerPolicyScreenIdle10m || stored.KeepAlive || stored.GraceUntil != nil {
+				t.Fatalf("unexpected stored state after keep_alive: %+v", stored)
+			}
+			if action == "release" {
+				f.clock.advance(11 * time.Minute)
+			}
+			if s := f.snapshot(t); s.Device.DeviceState != domain.DeviceReady || s.Device.GraceUntil != nil || dev.stops.Load() != 0 {
+				t.Fatalf("expected transient hold: %+v", s.Device)
+			}
+			switch action {
+			case "restart":
+				f.restartCoordinator(t)
+			case "shutdown":
+				must(t, f.ShutdownVM(ctx))
+				must(t, f.OpenVM(ctx))
+			case "release":
+				f.queueSnapshot(t, "next", domain.OriginSchedule, nil, `{"compiled":{"postAction":"release","steps":[]}}`)
+				f.waitRun(t, "next", domain.RunSucceeded)
+			case "same policy":
+				must(t, f.SetPowerPolicy(ctx, domain.PowerPolicyScreenIdle10m))
+			case "external stop", "fault":
+				want := domain.DeviceOff
+				if action == "fault" {
+					dev.disconnected.Store(true)
+					want = domain.DeviceFault
+				} else {
+					must(t, dev.SimAdapter.Shutdown(ctx))
+				}
+				f.clock.advance(10 * time.Second)
+				f.until(t, func(s domain.OverviewSnapshot) bool { return s.Device.DeviceState == want })
+				dev.disconnected.Store(false)
+				must(t, f.OpenVM(ctx))
+			}
+			if s := f.snapshot(t); s.GraceRemainingSec != 600 || s.Device.KeepAlive || s.Device.PowerPolicy != domain.PowerPolicyScreenIdle10m {
+				t.Fatalf("expected idle countdown: %+v", s.Device)
+			}
+			f.clock.advance(10 * time.Minute)
+			f.until(t, func(s domain.OverviewSnapshot) bool { return s.Device.DeviceState == domain.DeviceOff })
+		})
+	}
+}
+
+func TestExplicitAlwaysOnSurvivesShutdown(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t, device.SimConfig{}, maa.SimConfig{}, nil)
+	must(t, f.OpenVM(ctx))
+	must(t, f.SetPowerPolicy(ctx, domain.PowerPolicyAlwaysOn))
+	must(t, f.ShutdownVM(ctx))
+	stored, err := f.db.GetDeviceState(ctx)
+	must(t, err)
+	if stored.DeviceState != domain.DeviceOff || stored.PowerPolicy != domain.PowerPolicyAlwaysOn || !stored.KeepAlive {
+		t.Fatalf("expected persistent always_on: %+v", stored)
+	}
+	f.restartCoordinator(t)
+	must(t, f.OpenVM(ctx))
+	if s := f.snapshot(t); s.Device.GraceUntil != nil || !s.Device.KeepAlive || s.Device.PowerPolicy != domain.PowerPolicyAlwaysOn {
+		t.Fatalf("expected always_on after boot: %+v", s.Device)
+	}
+}
+
+func TestInitialBootFailureRecoversAfterMultipleProbes(t *testing.T) {
+	db, err := store.Open(":memory:")
+	must(t, err)
+	defer db.Close()
+	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	dev := &monitoredTarget{target: &target{
+		SimAdapter: device.NewSimAdapter(device.SimConfig{InitialProbe: domain.DeviceProbe{ContainerRunning: true}}),
+		bootErr:    errors.New("boot timed out"),
+	}}
+	coord := New(Config{Device: dev, Store: db, Clock: clock, AttemptsDir: t.TempDir(), Executor: maa.NewSimExecutor(maa.SimConfig{})})
+	must(t, coord.Start(t.Context()))
+	defer func() { must(t, coord.Stop(context.Background())) }()
+	f := &fixture{Coordinator: coord}
+	if s := f.snapshot(t); s.Device.DeviceState != domain.DeviceFault || s.Device.GraceUntil != nil || dev.boots.Load() != 1 {
+		t.Fatal(s.Device)
+	}
+	clock.advance(10 * time.Second)
+	f.until(t, func(s domain.OverviewSnapshot) bool {
+		var rescheduled bool
+		must(t, coord.call(t.Context(), func(state *actor) error {
+			rescheduled = !state.probing && state.healthTimer != nil
+			return nil
+		}))
+		return dev.probes.Load() >= 2 && rescheduled && s.Device.DeviceState == domain.DeviceFault
+	})
+	must(t, dev.SimAdapter.BootAndWait(t.Context()))
+	clock.advance(10 * time.Second)
+	f.until(t, func(s domain.OverviewSnapshot) bool {
+		return s.Device.DeviceState == domain.DeviceReady && s.Device.GraceUntil != nil
+	})
+}
+
+func TestRunWriteFailureReleasesOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name, trigger string
+		want          domain.RunStatus
+	}{
+		{"start", "device_state WHEN NEW.operation='prelaunch'", domain.RunFailed},
+		{"executeAttempt", "attempt WHEN NEW.status='running'", domain.RunFailed},
+		{"executeState", "device_state WHEN NEW.operation IN ('running','recovering')", domain.RunFailed},
+		{"terminal", "attempt WHEN NEW.status='succeeded'", domain.RunFailed},
+		{"completeState", "device_state WHEN NEW.operation='none'", domain.RunSucceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, device.SimConfig{}, maa.SimConfig{}, nil)
+			ctx := t.Context()
+			// Wait until the initial drain is complete before inserting the run.
+			f.snapshot(t)
+			_, err := f.db.DB().Exec("CREATE TRIGGER fault BEFORE UPDATE ON " + tc.trigger + " BEGIN SELECT RAISE(ABORT,'write failure'); END")
+			must(t, err)
+			_, err = f.db.InsertRun(ctx, domain.Run{ID: "first", Status: domain.RunQueued, Origin: domain.OriginManual, SnapshotJSON: `{"compiled":{"toml":"[[tasks]]"}}`})
+			must(t, err)
+			if err := f.TriggerDrain(ctx); (err != nil) != (tc.name == "start") {
+				t.Fatalf("drain error: %v", err)
+			}
+			f.waitRun(t, "first", tc.want)
+			s := f.snapshot(t)
+			if s.LiveProgress != nil || s.Device.Operation != domain.OpNone || s.Device.OperationID != "" || s.Device.ActiveAttemptID != "" || s.Device.DeviceState == domain.DeviceBooting {
+				t.Fatal(s.Device, s.LiveProgress)
+			}
+			_, err = f.db.DB().Exec("DROP TRIGGER fault")
+			must(t, err)
+			f.queue(t, "second", domain.OriginManual, nil)
+			f.waitRun(t, "second", domain.RunSucceeded)
 		})
 	}
 }

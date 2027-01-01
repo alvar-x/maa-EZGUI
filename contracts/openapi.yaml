@@ -725,6 +725,8 @@ paths:
       summary: Gracefully drain and trigger systemd restart of maa-ezgui
       responses:
         "200": { description: Restart scheduled }
+        "409": { description: Device busy with a task, screen session or update }
+        "501": { description: Restart unavailable in this environment }
 components:
   requestBodies:
     ApplySequence:

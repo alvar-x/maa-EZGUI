@@ -373,7 +373,11 @@ export const api = {
     request<{ ok: boolean; message: string }>('/api/v1/system/restart', { method: 'POST' }),
 }
 
-export function subscribeEvents(onEvent: (ev: SSEEvent) => void, onError?: () => void): () => void {
+export function subscribeEvents(
+  onEvent: (ev: SSEEvent) => void,
+  onError?: () => void,
+  onOpen?: () => void,
+): () => void {
   const es = new EventSource('/api/v1/events', { withCredentials: true })
   const types = [
     'overview.snapshot',
@@ -398,6 +402,9 @@ export function subscribeEvents(onEvent: (ev: SSEEvent) => void, onError?: () =>
         // ignore malformed event payload
       }
     })
+  }
+  es.onopen = () => {
+    onOpen?.()
   }
   es.onerror = () => {
     onError?.()

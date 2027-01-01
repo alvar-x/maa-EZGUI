@@ -90,6 +90,17 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, errors.New("当前环境不支持自动重启控制面"))
 		return
 	}
+	if s.cfg.Coordinator != nil {
+		// Keep the slot until shutdown, including the response flush delay.
+		if _, err := s.cfg.Coordinator.AcquireUpdateSlot(r.Context(), "restart"); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				writeError(w, http.StatusConflict, errors.New("当前有任务、投屏或更新正在进行，请稍后重试"))
+			} else {
+				writeDomainError(w, err)
+			}
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "正在安全重启控制面…"})
 	time.AfterFunc(300*time.Millisecond, s.cfg.OnRestart)
 }

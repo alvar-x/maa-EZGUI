@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -48,6 +49,32 @@ func (e *Engine) Draft(ctx context.Context, seq domain.ActiveSequence, now time.
 
 func (e *Engine) Current(ctx context.Context, now time.Time) (Result, error) {
 	return e.preview(ctx, domain.ActiveSequence{}, now, true, nil)
+}
+
+// ActiveTasks resolves the entire applied sequence, including calendar
+// overrides outside the preview window, without advancing its cursor.
+func (e *Engine) ActiveTasks(ctx context.Context) ([]domain.SingleTask, error) {
+	var tasks []domain.SingleTask
+	err := e.st.WithTx(ctx, func(tx *sql.Tx) error {
+		seq, err := store.ReadActiveSequence(ctx, tx)
+		if err != nil {
+			return err
+		}
+		p := newProjection(ctx, tx)
+		for _, block := range seq.Blocks {
+			if block.Status == "completed" {
+				continue
+			}
+			if _, err := p.resolve(&block); err != nil {
+				return err
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(p.tasks)) {
+			tasks = append(tasks, p.tasks[id])
+		}
+		return nil
+	})
+	return tasks, err
 }
 
 func (e *Engine) Apply(ctx context.Context, seq domain.ActiveSequence, expectedRevision int, now time.Time) (Result, error) {

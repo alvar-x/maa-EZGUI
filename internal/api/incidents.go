@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/maa-ezgui/maa-ezgui/internal/domain"
 )
@@ -77,13 +78,21 @@ func (s *Server) handleIncident(w http.ResponseWriter, r *http.Request) {
 			return ""
 		}
 		defer f.Close()
-		const size = 256 << 10
-		b, _ := io.ReadAll(io.LimitReader(f, size+1))
-		if len(b) > size {
-			*cut = true
-			b = b[:size]
+		const head, tail = 64 << 10, 192 << 10
+		size, err := f.Seek(0, io.SeekEnd)
+		if err != nil {
+			return ""
 		}
-		return string(b)
+		if size <= head+tail {
+			b, _ := io.ReadAll(io.NewSectionReader(f, 0, size))
+			return string(b)
+		}
+		*cut = true
+		first, _ := io.ReadAll(io.NewSectionReader(f, 0, head))
+		last, _ := io.ReadAll(io.NewSectionReader(f, size-tail, tail))
+		first = trimTrailingPartialUTF8(first)
+		last = trimLeadingPartialUTF8(last)
+		return string(first) + "\n\n--- 日志过长，中间部分已省略（仅展示前 64 KiB 与后 192 KiB） ---\n\n" + string(last)
 	}
 	if inc.AttemptID != "" {
 		a, err := s.cfg.Store.GetAttempt(ctx, inc.AttemptID)
@@ -110,7 +119,10 @@ func (s *Server) handleIncident(w http.ResponseWriter, r *http.Request) {
 			v.MAA.InputTOML = read(dir, "input.toml", &v.MAA.Truncated)
 		}
 	}
-	_ = json.Unmarshal([]byte(read(inc.EvidencePath, "meta.json", new(bool))), &v.Meta)
+	if f := s.artifact(inc.EvidencePath, "meta.json"); f != nil {
+		_ = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&v.Meta)
+		f.Close()
+	}
 	v.Android.Logcat = read(inc.EvidencePath, "logcat.txt", &v.Android.Truncated)
 	if f := s.artifact(inc.EvidencePath, "failure.png"); f != nil {
 		f.Close()
@@ -134,4 +146,26 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, no-store")
 	_, _ = io.Copy(w, f)
+}
+
+func trimTrailingPartialUTF8(b []byte) []byte {
+	for i := 0; i < utf8.UTFMax && len(b) > 0; i++ {
+		r, size := utf8.DecodeLastRune(b)
+		if r != utf8.RuneError || size != 1 {
+			return b
+		}
+		// Only trim an incomplete multi-byte sequence at the cut boundary.
+		if utf8.RuneStart(b[len(b)-1]) {
+			return b[:len(b)-1]
+		}
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func trimLeadingPartialUTF8(b []byte) []byte {
+	for i := 0; i < utf8.UTFMax && len(b) > 0 && !utf8.RuneStart(b[0]); i++ {
+		b = b[1:]
+	}
+	return b
 }
